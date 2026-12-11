@@ -37,7 +37,7 @@ server_admin_checks_formulas.module_ui <- function(id,
   v_rows <- max(v_rows,(1+length(strsplit(formula_var,"[[:cntrl:]]")[[1]])))
   
   ui <- div(name="formula_box",id=ns("ui"),
-            box(title=uiOutput(outputId=ns("box_formula_title")),collapsible=TRUE,collapsed=start.collapsed,width=12,
+            box(title=uiOutput(outputId=ns("box_formula_title")),collapsible=TRUE,collapsed=TRUE,width=12,
                 fluidRow(column(4,style='padding:0 3px 0 15px;',
                                 textInput(inputId=ns("check_formula_title"),
                                           label="Formula Title",

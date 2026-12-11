@@ -450,7 +450,7 @@ parse_data_formats <- function(template_data, #parses the dataset instead of the
                                      on=.(indicator_id),
                                      nomatch=NULL]
 
-    
+    #browser()
     if (!empty(regular_data)) {
       
       regular_data[,`:=`(normalized_submitted_data_value=superTrim(reporting_submitted_data_value),
@@ -605,6 +605,17 @@ parse_data_formats <- function(template_data, #parses the dataset instead of the
           regular_data_numerics[is.na(thousands_sep) &
                                 grepl("\\.000$",data_value,perl=T) &
                                 !any_commas,
+                                thousands_sep:="period"]
+          
+          #comma comes first and is less strict since it is a stronger assumption
+          regular_data_numerics[is.na(thousands_sep) &
+                                  grepl(",\\d{3}$",data_value,perl=T) & 
+                                  !any_periods,
+                                thousands_sep:="comma"]
+          
+          regular_data_numerics[is.na(thousands_sep) &
+                                  grepl("\\.\\d{3}$",data_value,perl=T) &
+                                  !any_commas,
                                 thousands_sep:="period"]
           
           if (anyNA(regular_data_numerics$thousands_sep)) {
@@ -771,7 +782,7 @@ parse_data_formats <- function(template_data, #parses the dataset instead of the
                                                check_message=paste0(indicator_name,": ",
                                                                     "from {",reporting_submitted_data_value,"} ",
                                                                     "to {",ifelse(is.na(data_value),"MISSING",data_value),
-                                                                    ifelse(is.na(data_unit),"",paste(" ",data_unit)),"}"))]
+                                                                    ifelse(is.na(data_unit),"",paste0(" ",data_unit)),"}"))]
           
           indicator_data_flags <- rbindlist(list(indicator_data_flags,
                                                  correction_flags))
@@ -786,20 +797,20 @@ parse_data_formats <- function(template_data, #parses the dataset instead of the
         if (!empty(regular_data_names)) {
 
           regular_data_names[,data_value:=normalizeSyscategory_name(data_value)]
-          bad_names <- regular_data_names[is.na(data_value) | data_value != reporting_submitted_data_value]
-          if (!empty(bad_names)) {
-            
-            bad_names_flags <- bad_names[,.(parse_id,
-                                            check_name="sys_flag_data_format_name_normalized",
-                                            check_message=paste0(indicator_name,": ",
-                                                             "from {",reporting_submitted_data_value,"} ",
-                                                             "to {",ifelse(is.na(data_value),"MISSING",data_value),"}"))]
-            
-            indicator_data_flags <- rbindlist(list(indicator_data_flags,
-                                                   bad_names_flags))
-            bad_names_flags <- NULL
-          }
-          bad_names <- NULL
+          # bad_names <- regular_data_names[is.na(data_value) | data_value != reporting_submitted_data_value]
+          # if (!empty(bad_names)) {
+          #   
+          #   bad_names_flags <- bad_names[,.(parse_id,
+          #                                   check_name="sys_flag_data_format_name_normalized",
+          #                                   check_message=paste0(indicator_name,": ",
+          #                                                    "from {",reporting_submitted_data_value,"} ",
+          #                                                    "to {",ifelse(is.na(data_value),"MISSING",data_value),"}"))]
+          #   
+          #   indicator_data_flags <- rbindlist(list(indicator_data_flags,
+          #                                          bad_names_flags))
+          #   bad_names_flags <- NULL
+          # }
+          # bad_names <- NULL
           regular_data[regular_data_names,
                        data_value:=i.data_value,
                        on=.(parse_id)]
@@ -823,20 +834,20 @@ parse_data_formats <- function(template_data, #parses the dataset instead of the
           }
           regular_data_ids[,data_value:=normalizeSyscategory_id(data_value)]
           
-          bad_ids <- regular_data_ids[is.na(data_value) | data_value != reporting_submitted_data_value]
-          if (!empty(bad_ids)) {
-            
-            bad_id_flags <- bad_ids[,.(parse_id,
-                                       check_name="sys_flag_data_format_id_normalized",
-                                       check_message=paste0(indicator_name,": ",
-                                                            "from {",reporting_submitted_data_value,"} ",
-                                                            "to {",ifelse(is.na(data_value),"MISSING",data_value),"}"))]
-            
-            indicator_data_flags <- rbindlist(list(indicator_data_flags,
-                                                   bad_id_flags))
-            bad_id_flags <- NULL
-          }
-          bad_ids <- NULL
+          # bad_ids <- regular_data_ids[is.na(data_value) | data_value != reporting_submitted_data_value]
+          # if (!empty(bad_ids)) {
+          #   
+          #   bad_id_flags <- bad_ids[,.(parse_id,
+          #                              check_name="sys_flag_data_format_id_normalized",
+          #                              check_message=paste0(indicator_name,": ",
+          #                                                   "from {",reporting_submitted_data_value,"} ",
+          #                                                   "to {",ifelse(is.na(data_value),"MISSING",data_value),"}"))]
+          #   
+          #   indicator_data_flags <- rbindlist(list(indicator_data_flags,
+          #                                          bad_id_flags))
+          #   bad_id_flags <- NULL
+          # }
+          # bad_ids <- NULL
           regular_data[regular_data_ids,
                        data_value:=i.data_value,
                        on=.(parse_id)]

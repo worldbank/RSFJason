@@ -19,75 +19,6 @@ db_data_get_current <- function(pool,
   
   retry <- retry+1
 
-  pf_family <- dbGetQuery(pool,"
-    select 
-      pf.rsf_pfcbl_id,
-      pf.rsf_pf_id,
-      min(calculation_asof_date) as calculation_asof_date,
-      pf.is_collection,
-      pf.pfcbl_rank,
-      count(dce.calculation_asof_date) as calculations
-    from (
-      select distinct gpf.rsf_pf_id,gpf.is_collection,gpf.pfcbl_rank,ids.rsf_pfcbl_id
-      from p_rsf.rsf_pfcbl_ids ids 
-      cross join lateral (values (ids.rsf_gpfcbl_family[1],false,0),
-                                 (ids.rsf_gpfcbl_family[2],false,1),
-                                 (ids.rsf_gpfcbl_family[3],false,2)
-                                 
-                          union all
-                          
-                          select rf.rsf_program_id,true,1
-                          from p_rsf.rsf_facilities rf
-                          where rf.rsf_facility_id = ids.rsf_facility_id
-                            and rf.rsf_program_id <> ids.rsf_program_id
-                         ) gpf(rsf_pf_id,is_collection,pfcbl_rank)
-      where ids.rsf_pfcbl_id = any($1::int[])
-        and ids.pfcbl_category_rank <= 2
-        and gpf.rsf_pf_id is not null
-    ) as pf
-    left join p_rsf.rsf_data_calculation_evaluations dce on dce.rsf_pf_id = pf.rsf_pf_id
-                                                        and dce.calculation_asof_date <= $2::date
-    group by 
-      pf.rsf_pfcbl_id,
-      pf.rsf_pf_id,
-      pf.pfcbl_rank,
-      pf.is_collection",
-    params=list(dbMakeIntArray(rsf_pf_ids),
-                reporting_current_date))
-  
-  setDT(pf_family)
-  stale <- unique(pf_family[calculations > 0,rsf_pf_id])
-  if (length(stale)) {
-    
-    showNotification(type="warning",
-                     duration=3,
-                     ui=h3("Data extract encountered pending calculations.  Calculating..."))
-    
-    rsf_indicators <- db_indicators_get_labels(pool=pool)
-    #setDT(stale)
-    for (sid in stale) {
-      
-      rsf_program_calculate(pool=pool,
-                            rsf_indicators=rsf_indicators,
-                            rsf_pf_id=sid,
-                            for_import_id=NA,
-                            reference_asof_date=reporting_current_date,
-                            CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
-    }
-    
-    #rsf program calculation should clean-up after itself quite nicely.
-    #this is here because sometimes, rarely, a calculation can "get stuck" for evaluation such as if a user changes an indicator from a previously
-    #defined calculation formula to decide it should be manually reported data with no calculation -- and then the calculator will pick-up the evaluation
-    #and find there's no formula and not be able to compute it and leave it hanging.  This too should clean up after itself; but just in case as there's 
-    #little overhead.
-    dbExecute(pool,"
-      delete from p_rsf.rsf_data_calculation_evaluations dce
-      where dce.rsf_pf_id = any($1::int[])
-        and dce.calculation_asof_date <= $2::date",
-        params=list(dbMakeIntArray(stale),
-                    reporting_current_date))
-  }  
-
   #include all requested pf_ids,primary program,collections programs,global
   #query_pf_ids <- pf_family[pfcbl_rank==min(pfcbl_rank),rsf_pf_id]
 
@@ -121,9 +52,9 @@ db_data_get_current <- function(pool,
                       dft.data_type,
                       dft.indicator_name,
                       dft.data_id,
-                      dft.data_value,
-                      dft.data_unit,
-                      dft.data_asof_date,
+                      dft.data_value,              -- latest rsf_data_current value (no FX) and if periodic/flow numeric, '0' if not updated
+                      dft.data_unit,               -- latest rsf_data_current unit (no FX) 
+                      dft.data_asof_date,          -- this is the reporting_asof_date; confusing due to legacy of data_asof_date not previously existing
                       dft.data_value_updated,
                       dft.exchange_rate_date,
                       dft.fx_indicator_id,
@@ -132,8 +63,8 @@ db_data_get_current <- function(pool,
                       dft.exchange_rate_data_id,
                       dft.exchange_rate,
                       dft.current_asof_date,
-                      dft.current_value,
-                      dft.current_unit,
+                      dft.current_value,            -- current value will have applied FX converstion, if applicable
+                      dft.current_unit,             -- current unit will have applied FX converstion, if applicable
                       array_to_string(dft.flag_ids_active,',') as flag_ids_active,
                       array_to_string(dft.flag_ids_resolved,',') as flag_ids_resolved,
                       nids.sys_name,
@@ -220,7 +151,16 @@ db_data_get_current <- function(pool,
           ic.check_name,
           coalesce(scc.config_check_class,ic.check_class) as check_class,
           ic.check_type,
-          rdc.check_status
+          rdc.check_status,
+          rdc.data_check_value,
+          rdc.data_check_unit,
+          rdc.check_status_comment,
+          rdc.check_reporting_comment,
+          
+         (rdc.check_status_comment is NULL 
+          or 
+          scc.config_time is not distinct from rdc.status_time
+         )::bool as is_new_status
         from p_rsf.rsf_data_checks rdc
         inner join p_rsf.indicator_checks ic on ic.indicator_check_id = rdc.indicator_check_id
         left join p_rsf.rsf_setup_checks_config scc on scc.config_id = rdc.config_id
@@ -244,7 +184,12 @@ db_data_get_current <- function(pool,
                                            "check_class",
                                            "check_type",
                                            "check_status",
-                                           "check_message")]
+                                           "check_message",
+                                           "data_check_value",
+                                           "data_check_unit",
+                                           "check_status_comment",
+                                           "check_reporting_comment",
+                                           "is_new_status")]
         rsf_data[flags_data,
                  flags:=i.flags,
                  on=.(rsf_pfcbl_id,
@@ -253,6 +198,7 @@ db_data_get_current <- function(pool,
       }
     }        
   }
+  
   rsf_data[,
            `:=`(flag_ids_active=NULL,
                 flag_ids_resolved=NULL)]
@@ -322,10 +268,11 @@ db_data_get_current <- function(pool,
       
       if (any(bad_fx$omit==TRUE,na.rm=T) && retry <= 3) {
         
-        showNotification(type="warning",
-                         duration=3,
-                         ui=h3("Data extract encountered an FX issue. Re-try ",retry,"..."))
-        
+        # if (!is.null(notice)) {
+        #   notice(type="warning",
+        #                  duration=3,
+        #                  ui=h3("Data extract encountered an FX issue. Re-try ",retry,"..."))
+        # }
         return(db_data_get_current(pool=pool,
                                    rsf_pf_ids=rsf_pf_ids,
                                    indicator_ids=indicator_ids,

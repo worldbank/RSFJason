@@ -1,4 +1,4 @@
-
+#
 #DATABASE_LOCATION <- "Jason_DEV"
 DATABASE_LOCATION <- "Jason_PROD"
 
@@ -18,10 +18,6 @@ options(warn=0, error=NULL)
 #Sys.setlocale("LC_ALL",c("English"))
 
 
-
-#LOCATION <- "Jason_DEV_Shafique"
-
-#LOCATION <- "Jason_STAGE"
 
 if (grepl("DEV",DATABASE_LOCATION)==TRUE) {
   #options(shiny.erctror = browser)
@@ -122,6 +118,8 @@ source("./R/rsf_program_calculate.R")
 source("./R/rsf_program_check.R")
 source("./R/rsf_program_perform_calculations.R")
 source("./R/rsf_program_perform_checks.R")
+source("./R/rsf_program_ensure_reporting_calculations.R")
+
 source("./R/db_program_get_stale_calculations.R")
 source("./R/db_program_get_stale_checks.R")
 #source("./R/db_program_facility_checks_add_update_guidance.R")
@@ -202,12 +200,12 @@ source("./R/rsf_calculations_environment.R") #LAST
 # #######################
 
 
-DASH_DISPLAY_BLUE_C <- "35,150,240,0.2"
-DASH_DISPLAY_BLUE_CH <- "35,150,240,0.4"
-DASH_DISPLAY_BLUE_HH <- "35,150,240,0.05"
+DASH_DISPLAY_BLUE_C  <- "35,150,240,0.1"
+DASH_DISPLAY_BLUE_CH <- "35,150,240,0.3"
+DASH_DISPLAY_BLUE_HH <- "35,150,240,0.02"
 
 DASH_DISPLAY_YELLOW_C <- "255,235,200,0.05"
-DASH_DISPLAY_YELLOW_CH <- "255,235,200,0.35"
+DASH_DISPLAY_YELLOW_CH <- "255,235,200,0.40"
 DASH_DISPLAY_YELLOW_HH <- "255,235,200,0.025"
 
 status_message <- function(...) { 
@@ -242,13 +240,13 @@ if (grepl("DEV",DATABASE_LOCATION)==TRUE) {
 
 DBPOOL_APPLICATIONS <- dbStart(database="ARL")
 
-if (!is.null(DBPOOL_APPLICATIONS) && pool::dbIsValid(DBPOOL_APPLICATIONS)) { print("DBPOOL (APPLICATIONS) Started")
-} else { print("DBPOOL (APPLICATIONS) FAILED TO START") }
+if (!is.null(DBPOOL_APPLICATIONS) && pool::dbIsValid(DBPOOL_APPLICATIONS)) { message("DBPOOL (APPLICATIONS) Started")
+} else { message("DBPOOL (APPLICATIONS) FAILED TO START") }
 
 
 DBPOOL_DREMIO <- dremioConnect()
-if (!is.null(DBPOOL_DREMIO) && pool::dbIsValid(DBPOOL_DREMIO)) { print("DBPOOL (DREMIO) Started")
-} else { print("DBPOOL (DREMIO) FAILED TO START") }
+if (!is.null(DBPOOL_DREMIO) && pool::dbIsValid(DBPOOL_DREMIO)) { message("DBPOOL (DREMIO) Started")
+} else { message("DBPOOL (DREMIO) FAILED TO START") }
 
 RSF_MANAGEMENT_APPLICATION_ID <- "4608A309E2E38860DC98FAC53F967CF2"
 ACCOUNT_SYS_ADMIN <- do.call(db_user_login,
@@ -256,31 +254,45 @@ ACCOUNT_SYS_ADMIN <- do.call(db_user_login,
                                          application_hashid=RSF_MANAGEMENT_APPLICATION_ID),
                                     yaml.load_file(here::here("credentials","credentials-account-rsf-sys-admin.yaml"))))
 
-ACCOUNT_SYS_CALCULATOR <- do.call(db_user_login,
-                             append(list(pool=DBPOOL_APPLICATIONS,
-                                         application_hashid=RSF_MANAGEMENT_APPLICATION_ID),
-                                    yaml.load_file(here::here("credentials","credentials-account-rsf-sys-calculator.yaml"))))
+# ACCOUNT_SYS_CALCULATOR <- do.call(db_user_login,
+#                              append(list(pool=DBPOOL_APPLICATIONS,
+#                                          application_hashid=RSF_MANAGEMENT_APPLICATION_ID),
+#                                     yaml.load_file(here::here("credentials","credentials-account-rsf-sys-calculator.yaml"))))
 
 
 CALCULATIONS_ENVIRONMENT <- rsf_calculations_initialize_enivonment(dremio_database_pool=DBPOOL_DREMIO)
 
-onStop(function() {
-  
+shiny::onStop(function() {
+  return (NULL)
   for(i in seq_len(sink.number())) { suppressWarnings(sink(NULL)) }
   
-  tryCatch({ 
-    if (!is.null(DBPOOL_APPLICATIONS) && 
-        any(pool::dbIsValid(DBPOOL_APPLICATIONS)==TRUE,DBPOOL_APPLICATIONS$valid)) {
-      print("Closing DBPOOL_APPLICATIONS")
-      poolClose(DBPOOL_APPLICATIONS)
-      DBPOOL_APPLICATIONS <<- NULL
-    }
-    
-    CALCULATIONS_ENVIRONMENT$closeConnections();
-    CALCULATIONS_ENVIRONMENT <<- NULL
-  },
-  error=function(e) { print(conditionMessage(e)) },
-  warning=function(w) { print(conditionMessage(w)) })
+  pool <- DBPOOL_APPLICATIONS
+  DBPOOL_APPLICATIONS <<- NULL
+  
+  if (!is.null(pool)) {
+    tryCatch({
+      if (isTRUE(pool::dbIsValid(pool))) {
+        message("Closing DBPOOL_APPLICATIONS")
+        pool::poolClose(pool)
+      }
+    },
+    error=function(e) { message(conditionMessage(e)) })
+  }
+  
+  pool <- DBPOOL_DREMIO
+  DBPOOL_DREMIO <<- NULL
+  
+  if (!is.null(pool)) {
+    tryCatch({
+        if (isTRUE(pool::dbIsValid(pool))) {
+          message("Closing DBPOOL_DREMIO")
+          pool::poolClose(pool)
+        }
+      },
+      error = function(e) { message("Error closing DBPOOL_DREMIO: ",conditionMessage(e))  })
+  }
+  
+  CALCULATIONS_ENVIRONMENT <<- NULL
   
 })
 

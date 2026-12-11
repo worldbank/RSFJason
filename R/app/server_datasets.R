@@ -84,11 +84,14 @@ IMPORTS_LIST <- eventReactive(TRIGGER_IMPORTS_LIST_REFRESH(), {
       rt.template_id,
       rt.template_name,
       rt.is_zero_versionable,
-      ri.reporting_asof_date = (max(ri.reporting_asof_date) over(partition by ids.rsf_pfcbl_id)) as currentest_reporting_template
-      
+      rt.is_client_reporting_template,
+      ri.is_finalized,
+      ri.finalized_by_user_id
+       
     from p_rsf.rsf_pfcbl_ids ids 
     inner join p_rsf.reporting_imports ri on ri.import_rsf_pfcbl_id = ids.rsf_pfcbl_id
     inner join p_rsf.reporting_templates rt on rt.template_id = ri.template_id
+    
     left join p_rsf.view_account_info accounts on accounts.account_id = ri.import_user_id
     where ids.rsf_pfcbl_id = any($1::int[])
     order by ri.import_id desc
@@ -143,32 +146,54 @@ IMPORTS_LIST <- eventReactive(TRIGGER_IMPORTS_LIST_REFRESH(), {
   
   setDT(counts)
 
+  # flags <- DBPOOL %>% dbGetQuery("
+  #   select 
+  #     cca.import_rsf_pfcbl_id,
+  #     cca.import_id, -- June4
+  #     cca.check_asof_date as reporting_asof_date,
+  #     sum(cca.data_checks_active) as data_checks_active,
+  #     sum(cca.data_checks_critical_active) as data_checks_critical_active,
+  #     sum(cca.data_checks_error_active) as data_checks_error_active,
+  #     sum(cca.data_checks_warning_active) as data_checks_warning_active,
+  #     sum(cca.data_checks_info_active) as data_checks_info_active,
+  #     
+  #     sum(cca.data_checks_new) as data_checks_new,
+  #     sum(cca.data_checks_critical_new) as data_checks_critical_new,
+  #     sum(cca.data_checks_error_new) as data_checks_error_new,
+  #     sum(cca.data_checks_warning_new) as data_checks_warning_new,
+  #     sum(cca.data_checks_info_new) as data_checks_info_new
+  #     
+  #   from p_rsf.view_reporting_imports_data_checks_current_active cca
+  #   where cca.import_id = any($1::int[])
+  #   group by
+  #   cca.import_rsf_pfcbl_id,
+  #   cca.check_asof_date,
+  #   cca.import_id",
+  # params=list(dbMakeIntArray(imports$import_id)))
   flags <- DBPOOL %>% dbGetQuery("
     select 
       cca.import_rsf_pfcbl_id,
-      cca.import_id, -- June4
+      cca.import_id,
       cca.check_asof_date as reporting_asof_date,
-      sum(cca.data_checks_active) as data_checks_active,
-      sum(cca.data_checks_critical_active) as data_checks_critical_active,
-      sum(cca.data_checks_error_active) as data_checks_error_active,
-      sum(cca.data_checks_warning_active) as data_checks_warning_active,
-      sum(cca.data_checks_info_active) as data_checks_info_active,
+      cca.rsf_program_id,
+      cca.data_checks_active,
+      cca.data_checks_critical_active,
+      cca.data_checks_error_active,
+      cca.data_checks_warning_active,
+      cca.data_checks_info_active,
       
-      sum(cca.data_checks_new) as data_checks_new,
-      sum(cca.data_checks_critical_new) as data_checks_critical_new,
-      sum(cca.data_checks_error_new) as data_checks_error_new,
-      sum(cca.data_checks_warning_new) as data_checks_warning_new,
-      sum(cca.data_checks_info_new) as data_checks_info_new
+      cca.data_checks_new,
+      cca.data_checks_critical_new,
+      cca.data_checks_error_new,
+      cca.data_checks_warning_new,
+      cca.data_checks_info_new
       
     from p_rsf.view_reporting_imports_data_checks_current_active cca
-    where cca.import_id = any($1::int[])
-    group by
-    cca.import_rsf_pfcbl_id,
-    cca.check_asof_date,
-    cca.import_id",
-  params=list(dbMakeIntArray(imports$import_id)))
+    where cca.import_id = any($1::int[])",
+    params=list(dbMakeIntArray(imports$import_id)))
   
   setDT(flags)
+  flags <- flags[rsf_program_id %in% SELECTED_PROGRAM_ID()] #will be very confusing to see a non-selected collections program flag; only show when selected.
   
   imports[,is_deletable:=TRUE]  
   
@@ -206,7 +231,8 @@ IMPORTS_LIST <- eventReactive(TRIGGER_IMPORTS_LIST_REFRESH(), {
                data_current_count_reported=0,
                data_current_count_calculated=i.data_checks_active),
           on=.(import_rsf_pfcbl_id,
-               reporting_asof_date,import_id)]
+               reporting_asof_date,
+               import_id)]
   
   imports[counts,
           `:=`(data_count_reported=i.data_count_reported,
@@ -294,15 +320,15 @@ IMPORTS_LIST <- eventReactive(TRIGGER_IMPORTS_LIST_REFRESH(), {
 </div>
 </div>")]
   
-  imports[,zeroversion:=""]
-  imports[is_zero_versionable==TRUE & currentest_reporting_template==TRUE,
-          zeroversion:=paste0("<div style='display:inline-block;padding-left:10px;'>
-<div onmousedown='event.stopPropagation();'  style='display:inline-block;color:orange;'>
-<i class='fa-solid fa-sun icon-view pointer' style='color:orange;' title='Create Zero Version for ",
-format_asof_date_label(as.Date(lubridate::quarter(ymd(reporting_asof_date) %m+% months(1), type = "date_last"))),
-"' onclick='Shiny.setInputValue(\"import_action_id_zeroversion\",",import_id,",{priority:\"event\"})'></i>
-</div>
-</div>")]
+#   imports[,zeroversion:=""]
+#   imports[is_zero_versionable==TRUE & currentest_reporting_template==TRUE,
+#           zeroversion:=paste0("<div style='display:inline-block;padding-left:10px;'>
+# <div onmousedown='event.stopPropagation();'  style='display:inline-block;color:orange;'>
+# <i class='fa-solid fa-sun icon-view pointer' style='color:orange;' title='Create Zero Version for ",
+# format_asof_date_label(as.Date(lubridate::quarter(ymd(reporting_asof_date) %m+% months(1), type = "date_last"))),
+# "' onclick='Shiny.setInputValue(\"import_action_id_zeroversion\",",import_id,",{priority:\"event\"})'></i>
+# </div>
+# </div>")]
   
   imports[,
           download:=paste0("<div style='display:inline-block;'>
@@ -374,6 +400,40 @@ format_asof_date_label(as.Date(lubridate::quarter(ymd(reporting_asof_date) %m+% 
   }
 })
 
+#Previously used SERVER_SETUP_INDICATORS_LIST but changed here as query is cheap and limited and SERVER_SETUP_INDICATORS_LIST requires a selected facility
+#from the main drop down versus an import_rsf_pfcbl_id specific to what has been clicked for review
+SERVER_DATASETS_INDICATOR_CLASSIFICATIONS_LIST <- eventReactive(IMPORT_SELECTED(), {
+  
+  selected_rsf_pfcbl_id <- IMPORT_SELECTED()$rsf_pfcbl_id
+  if (!isTruthy(selected_rsf_pfcbl_id)) return (NULL)
+  
+  import_indicators <- DBPOOL %>% dbGetQuery("
+    select 
+      rsi.rsf_pfcbl_id,
+      ind.data_category as pfcbl_category,
+      ind.pfcbl_rank,
+      ind.indicator_name,
+      ind.indicator_id,
+      ind.data_type,
+      ind.is_system_indicator,
+      ind.formula_id,
+      ind.formula_calculation_rank,
+      ind.unit_fx_method,
+      ind.unit_fx_source,
+      ind.unit_fx_indicator_id,
+      ind.formula_overwrite,
+      ind.formula_calculation_unit,
+      ind.classification,
+      indf.formula_indicator_id_requirements,',') as formula_indicator_id_requirements
+    from p_rsf.rsf_setup_indicators rsi
+    inner join p_rsf.indicators ind on ind.indicator_id = rsi.indicator_id
+    left join p_rsf.indicator_formulas indf on indf.formula_id = rsi.formula_id
+    where rsi.rsf_pfcbl_id = $1::int",
+    params=list(selected_rsf_pfcbl_id))
+  
+  setDT(import_indicators)
+  return (import_indicators)
+})
 
 #When a user clicks on an icon in the main datasets view panel
 observeEvent(input$import_action_id_download, {
@@ -390,7 +450,7 @@ observeEvent(input$import_action_id_download, {
 })
 
 observeEvent(input$import_action_id_zeroversion, {
-  export_id <- as.numeric(input$import_action_id_zeroversion)
+  export_id <- as.numeric(IMPORT_SELECTED_ID())
   
   if (isTruthy(export_id) && export_id > 0) {
     IMPORT_LIST__ZEROVERSION(export_id)
@@ -668,7 +728,7 @@ IMPORT_SELECTED <- eventReactive(IMPORT_SELECTED_ID(), {
           DBPOOL %>% rsf_program_calculate(rsf_indicators=RSF_INDICATORS(),
                                            rsf_pf_id=selected_import$import_rsf_pfcbl_id,
                                            for_import_id=selected_import$import_id,
-                                           reference_asof_date=selected_import$reporting_asof_date,
+                                           maximum_computation_date=selected_import$reporting_asof_date,
                                            status_message=progress_status_message,
                                            CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
         })
@@ -713,7 +773,7 @@ IMPORT_SELECTED <- eventReactive(IMPORT_SELECTED_ID(), {
                                      rsf_pf_id=selected_import$import_rsf_pfcbl_id,
                                      for_import_id=selected_import$import_id,
                                      check_consolidation_threshold=NA,
-                                     reference_asof_date=selected_import$reporting_asof_date,
+                                     maximum_computation_date=selected_import$reporting_asof_date,
                                      CALCULATIONS_ENVIRONMENT = CALCULATIONS_ENVIRONMENT,
                                      status_message=progress_status_message)
       })
@@ -786,6 +846,7 @@ SERVER_DATASETS_FLAGS_RSF_CHECKS_CALCULATOR <- eventReactive(LOGGEDIN(), {
 #Selected cohort will pull all flags for all cohorts under this selected cohort rsf_client_id
 #Unless the panel is specifically requesting an individiual cohort
 IMPORT_FLAGS_SELECTED <- eventReactive(list(IMPORT_FLAGS_SELECTED__REFRESH(),
+                                            IMPORT_LIST__REFRESH(),
                                             IMPORT_SELECTED()), {
                                               
   
@@ -795,10 +856,10 @@ IMPORT_FLAGS_SELECTED <- eventReactive(list(IMPORT_FLAGS_SELECTED__REFRESH(),
   if (empty(import)) return (NULL)
 
   flags_data <- NULL
- 
+
   flags_data <- DBPOOL %>% dbGetQuery("
       select 
-        rc.import_id,
+        ri.import_id,
         rdc.evaluation_id,
         rdc.data_id,
         rdc.rsf_pfcbl_id,
@@ -815,6 +876,7 @@ IMPORT_FLAGS_SELECTED <- eventReactive(list(IMPORT_FLAGS_SELECTED__REFRESH(),
         rdc.check_formula_id,
         ic.check_name,
         ic.check_type,
+        coalesce(ict.check_type_name,'UNDEFINED') as check_type_name,
         coalesce(scc.config_check_class,ic.check_class) as check_class,
         rdc.check_status,
         
@@ -837,39 +899,47 @@ IMPORT_FLAGS_SELECTED <- eventReactive(list(IMPORT_FLAGS_SELECTED__REFRESH(),
         ind.unit_fx_indicator_id,
         fxind.indicator_name as unit_fx_indicator_name,
         ind.unit_fx_source,
-        ind.unit_fx_method
+        ind.unit_fx_method,
+        pf.rsf_program_id
 
-      from p_rsf.reporting_cohorts rc
-      inner join p_rsf.rsf_data rd on rd.reporting_cohort_id = rc.reporting_cohort_id
-      inner join p_rsf.rsf_data_checks rdc on rdc.data_id = rd.data_id      
+      from p_rsf.reporting_imports ri
+      inner join p_rsf.reporting_templates rt on rt.template_id = ri.template_id
+      inner join p_rsf.rsf_pfcbl_ids ids on ids.rsf_pfcbl_id = ri.import_rsf_pfcbl_id
+      cross join lateral (values (ids.rsf_program_id,ids.rsf_program_id),
+                                 (ids.rsf_facility_id,ids.rsf_program_id)
+                          
+                          union all
+                          
+                          select 
+                            rf.rsf_program_id,rf.rsf_program_id
+                          from p_rsf.rsf_facilities rf
+                          where rf.rsf_facility_id = ids.rsf_facility_id
+                            and rf.rsf_program_id <> ids.rsf_program_id) pf(rsf_pf_id,rsf_program_id)
+      
+      inner join p_rsf.rsf_data_checks rdc on rdc.rsf_pf_id = pf.rsf_pf_id
+                                          and rdc.check_asof_date = ri.reporting_asof_date
+                                          and rdc.check_data_id_is_current = true
       inner join p_rsf.indicators ind on ind.indicator_id = rdc.indicator_id
       inner join p_rsf.indicator_checks ic on ic.indicator_check_id = rdc.indicator_check_id
+      left join p_rsf.indicator_check_types ict on ict.check_type = ic.check_type
       left join p_rsf.indicators fxind on fxind.indicator_id = ind.unit_fx_indicator_id
       left join p_rsf.view_rsf_setup_indicator_subscriptions sis on sis.rsf_pfcbl_id = rdc.rsf_pfcbl_id
                                                                 and sis.indicator_id = rdc.indicator_id
       
       left join p_rsf.indicator_formulas indf on indf.formula_id = sis.formula_id
-      
       left join p_rsf.indicator_check_formulas indcf on indcf.check_formula_id = rdc.check_formula_id
       left join p_rsf.rsf_setup_checks_config scc on scc.config_id = rdc.config_id
       left join p_rsf.view_indicator_checks_data_is_correctable dic on dic.check_formula_id is not distinct from rdc.check_formula_id 
                                                                    and dic.correctable_indicator_id = rdc.indicator_id
                                                      
-      where rc.reporting_rsf_pfcbl_id in (select x.rsf_pfcbl_id
-                                          from p_rsf.reporting_imports ri
-                                          inner join p_rsf.rsf_pfcbl_ids ids on ids.rsf_pfcbl_id = ri.import_rsf_pfcbl_id
-                                          cross join lateral (values (ids.rsf_program_id),(ids.rsf_facility_id)) as x(rsf_pfcbl_id)
-                                          where ri.import_id = $1::int)
-                                            
-                                            --changed because a PROGRAM uploading a FACILITY and triggering calculatins would pull-in calculated data for other facilities
-                                            --(select distinct reporting_rsf_pfcbl_id from p_rsf.reporting_cohorts rc where import_id = ::int)
-      
-        and rdc.check_asof_date = $2::date
-        and rdc.check_data_id_is_current = true",
-      params=list(import$import_id,
-                  import$reporting_asof_date))
-
+      where ri.import_id = $1::int
+        and (rdc.for_import_id = ri.import_id or rt.is_client_reporting_template is true)",
+                                      params=list(import$import_id))
+  
+ 
   setDT(flags_data)
+  
+  flags_data <- flags_data[rsf_program_id %in% SELECTED_PROGRAM_ID()] #will be very confusing to see a non-selected collections program flag; only show when selected.
   
   flags_data[is.na(formula_title) & !is.na(unit_fx_indicator_name),
              formula_title:=paste0("FX: ",unit_fx_indicator_name," (on ",unit_fx_method," date",ifelse(unit_fx_source != "default",paste0("/",toupper(unit_fx_source)),""),")")]
@@ -903,6 +973,33 @@ IMPORT_FLAGS_SELECTED <- eventReactive(list(IMPORT_FLAGS_SELECTED__REFRESH(),
                         data_flag_value=i.data_flag_value),
                    on=.(indicator_check_id)]
 
+  flags_data[,
+    flag_is_client_attention:= data_category %in% c("loan","borrower","client") &
+     (
+       (check_is_calculator==FALSE & check_is_system==FALSE & !check_class %in% "info") |
+         (check_class %in% "critical")
+     )
+  ]
+  
+  billing_indicators <- SERVER_DATASETS_INDICATOR_CLASSIFICATIONS_LIST()
+  if (!empty(billing_indicators)) {
+    billing_indicators <- billing_indicators[classification %in% c("payments","billing") |
+                                             data_type %in% c("currency_ratio")]
+    
+    billing_indicators <- c(billing_indicators$indicator_id,
+                            as.numeric(unlist(
+                              strsplit(billing_indicators$formula_indicator_id_requirements,
+                                       ',',fixed = T))))
+  
+  
+  } else {
+    billing_indicators <- c()
+  }
+  
+  
+  flags_data[,
+             flag_is_billing_attention:= indicator_id %in% unique(billing_indicators)
+  ]
   print(paste0("IMPORT_FLAGS_SELECTED:eventReactive ",round(as.numeric(Sys.time()-t1,units="secs"),1)," seconds"))
   
   return(flags_data)  
@@ -936,6 +1033,7 @@ IMPORT_FLAGS_SELECTED_SUMMARY <- eventReactive(list(IMPORT_FLAGS_SELECTED(),
                                       check_name,
                                       check_class,
                                       check_type,
+                                      check_type_name,
                                       check_formula_id,
                                       check_formula_title,
                                       indicator_is_system,
@@ -947,7 +1045,9 @@ IMPORT_FLAGS_SELECTED_SUMMARY <- eventReactive(list(IMPORT_FLAGS_SELECTED(),
                                       formula_is_calculated,
                                       indicator_formula_id,
                                       formula_title,
-                                      is_primary_default)]
+                                      is_primary_default,
+                                      flag_is_client_attention,
+                                      flag_is_billing_attention)]
   
   
   view_data_flags <- toupper(input$cohort_view_flagged_data)
@@ -979,16 +1079,42 @@ IMPORT_FLAGS_SELECTED_SUMMARY <- eventReactive(list(IMPORT_FLAGS_SELECTED(),
     cohort_indicator_flags <- cohort_indicator_flags[check_is_calculator==FALSE]
   }
   
+  
+  # cohort_indicator_flags[,
+  #   flag_is_client_attention:= data_category %in% c("loan","borrower","client") &
+  #                              (
+  #                                (check_is_calculator==FALSE & check_is_system==FALSE & !check_class %in% "info") |
+  #                                  (check_class %in% "critical")
+  #                              )
+  # ]
+  # 
+  # billing_indicators <- SERVER_SETUP_INDICATORS_LIST()
+  # billing_indicators <- billing_indicators[classification %in% c("payments","billing") |
+  #                                            data_type %in% c("currency_ratio")]
+  # 
+  # billing_indicators <- c(billing_indicators$indicator_id,
+  #                         as.numeric(unlist(
+  #                           strsplit(billing_indicators$formula_indicator_id_requirements,
+  #                                    ',',fixed = T))))
+  # 
+  # cohort_indicator_flags[,
+  #   flag_is_billing_attention:= indicator_id %in% unique(billing_indicators)
+  # ]
+  
   attention_filter <- c()
   if (any(view_flag_types=="client_attention")) {
     
     attention_filter <- c(attention_filter,
-                          cohort_indicator_flags[data_category %in% c("loan","borrower","client") &
-                                                 (
-                                                   (check_is_calculator==FALSE & check_is_system==FALSE & !check_class %in% "info") |
-                                                   (check_class %in% "critical")
-                                                 ),
-                                                     indicator_flag_id])
+                          cohort_indicator_flags[flag_is_client_attention==TRUE,
+                                                 indicator_flag_id])
+    
+    # attention_filter <- c(attention_filter,
+    #                       cohort_indicator_flags[data_category %in% c("loan","borrower","client") &
+    #                                              (
+    #                                                (check_is_calculator==FALSE & check_is_system==FALSE & !check_class %in% "info") |
+    #                                                (check_class %in% "critical")
+    #                                              ),
+    #                                                  indicator_flag_id])
                                                        
   }
   
@@ -998,15 +1124,19 @@ IMPORT_FLAGS_SELECTED_SUMMARY <- eventReactive(list(IMPORT_FLAGS_SELECTED(),
 
     if (!empty(billing_indicators)) {
       
-      billing_indicators <- billing_indicators[classification %in% c("payments","billing") |
-                                               data_type %in% c("currency_ratio")]
+      # billing_indicators <- billing_indicators[classification %in% c("payments","billing") |
+      #                                          data_type %in% c("currency_ratio")]
+      # 
+      # billing_indicators <- c(billing_indicators$indicator_id,
+      #                         as.numeric(unlist(
+      #                           strsplit(billing_indicators$formula_indicator_id_requirements,
+      #                                    ',',fixed = T))))
+      # attention_filter <- c(attention_filter,
+      #                       cohort_indicator_flags[indicator_id %in% unique(billing_indicators),
+      #                                              indicator_flag_id])
       
-      billing_indicators <- c(billing_indicators$indicator_id,
-                              as.numeric(unlist(
-                                strsplit(billing_indicators$formula_indicator_id_requirements,
-                                         ',',fixed = T))))
       attention_filter <- c(attention_filter,
-                            cohort_indicator_flags[indicator_id %in% unique(billing_indicators),
+                            cohort_indicator_flags[flag_is_billing_attention==TRUE,
                                                    indicator_flag_id])
     }
   }
@@ -1278,6 +1408,7 @@ observeEvent(IMPORT_FLAGS_SELECTED(), {
                            inputId="cohort_view_flag_classes",
                            choices="",
                            selected="")
+      
       updateSelectizeInput(session = session,
                            inputId="cohort_view_flag_types",
                            choices="",
@@ -1469,6 +1600,223 @@ observeEvent(input$datasetsTabset, {
   
 }, ignoreInit = TRUE)
 
+observeEvent(input$server_datasets_review__action_finalize, {
+
+  import <- IMPORT_SELECTED()
+  if (!isTruthy(import)) return (NULL)
+  
+  if (!isTRUE(import$is_client_reporting_template)) return (NULL)
+  
+  renders <- list(input$cohort_view_flagged_data,
+                  input$cohort_view_flag_classes,
+                  input$cohort_view_flag_types,
+                  input$datasetsTabset)
+  
+  if (isTRUE(import$is_finalized)) {
+    showNotification(type="warning",
+                     ui=h3("This template has already been finalized.  If you need to re-finalize, re-upload the most current (or revised) template; then finalize that re-uploaded template."))
+  } else {
+    import_indicator_flags <- IMPORT_FLAGS_SELECTED()
+    if (!empty(import_indicator_flags[is_new_status==TRUE & (flag_is_billing_attention==TRUE | flag_is_client_attention==TRUE)])) {
+      
+      showNotification(type="warning",
+                       ui=tagList(
+                         # Inline CSS targeting the notification container
+                         tags$head(
+                           tags$style(HTML(".shiny-notification { opacity: 1 !important; } "))
+                         ),
+                         div(style="background-color:white;font-size:16px;",
+                             p("The template cannot be finalized while flags for Client Attention and Billing Attention remain new and unreviewed."),
+                             p("Jason has now applied the relevant filters for you."),
+                             p("For each flag, click the Review ",icon("eye")," icon. Review the relevant flags:"),
+                             tags$li("If these checks require the client's attention, enter a relevant comment in the 'Set Status Message' textbox and select 'Set Status To' 'Active'."),
+                             tags$li("If these flags are immaterial or require no corrections in the QR, make this comment in 'Set Status Message' and select 'Resolved' (or 'Ignore')"),
+                             tags$li("Click Save and Exit"),
+                             p("It is recommended that all flags be 'Resolved' before Finalizing for Billing. However, it is minimally required to ensure no Un-commented Billing and Client Attention flags")
+                       )),
+                       duration = NULL)
+      
+      updateSelectizeInput(session=session,
+                           inputId="cohort_view_flagged_data",
+                           selected="NEW")
+      
+      updateSelectizeInput(session=session,
+                           inputId="cohort_view_flag_classes",
+                           selected="")
+      
+      updateSelectizeInput(session=session,
+                           inputId="cohort_view_flag_types",
+                           selected=c("billing_attention","client_attention"))
+      
+    
+    } else {
+      
+      #means current filters are hiding new flags from view.
+      if (length(setdiff(IMPORT_FLAGS_SELECTED()[is_new_status==TRUE,unique(indicator_flag_id)],IMPORT_FLAGS_SELECTED_SUMMARY()$indicator_flag_id))) {
+        
+        showNotification(type="message",
+                         ui=div(
+                              p("Automatically resetting all flags (for final review) before finalizing.")))
+        
+        updateSelectizeInput(session=session,
+                             inputId="cohort_view_flagged_data",
+                             selected="ACTIVE")
+        
+        updateSelectizeInput(session=session,
+                             inputId="cohort_view_flag_classes",
+                             selected="")
+        
+        updateSelectizeInput(session=session,
+                             inputId="cohort_view_flag_types",
+                             selected="")
+        
+      } else {
+        DBPOOL %>% dbExecute("
+          with finalize as (
+            update p_rsf.reporting_imports ri
+            set is_finalized = true,
+                finalized_by_user_id = $2::text,
+                finalized_time = now()::timestamptz
+            where ri.import_id = $1::int
+            returning import_id,import_rsf_pfcbl_id,reporting_asof_date,import_time
+          ),
+          notify as (
+            insert into p_rsf.reporting_import_events(for_import_id,
+                                                      reporting_asof_date,
+                                                      event_type_id,
+                                                      event_time,
+                                                      event_by_user_id,
+                                                      is_pending)
+            select
+              fin.import_id,
+              fin.reporting_asof_date,
+              ret.event_type_id,
+              now()::timestamptz,
+              $2::text,
+              true as is_pending
+            from finalize fin,p_rsf.reporting_event_types ret
+            where ret.event_name = 'client_reporting_finalization_notification'
+          )
+          update p_rsf.reporting_imports pri
+          set is_finalized = true,
+              finalized_by_user_id = $2::text,
+              finalized_time = now()::timestamptz
+          from finalize fin
+          where pri.import_rsf_pfcbl_id = fin.import_rsf_pfcbl_id
+            and pri.reporting_asof_date <= fin.reporting_asof_date
+            and pri.import_time <= fin.import_time
+            and pri.is_finalized is false",
+          params=list(import$import_id,
+                      USER_ID()))
+        
+        IMPORT_LIST__REFRESH(IMPORT_LIST__REFRESH()+1)
+      }      
+    }
+  }
+})
+# observeEvent(input$server_datasets_review__action_zeroversion, {
+# 
+#   if (isTruthy(IMPORT_SELECTED_ID())) {
+# 
+#     IMPORT_LIST__ZEROVERSION(IMPORT_SELECTED_ID())
+#     
+#   } else {
+#     showNotification(type="warning",
+#                      ui=h3("An error has occurred: Zero version request does not match selected import"))
+#   }
+# })
+output$server_datasets_review__action_zero_billing <- renderUI({ 
+
+    import <- IMPORT_SELECTED()
+    if (!isTruthy(import)) return (NULL)
+    
+    if (!isTRUE(import$is_client_reporting_template)) return (NULL)
+    
+    if (isTRUE(import$is_finalized) && !isTRUE(SELECTED_PF()$status_is_closed)) {
+      
+      zeroable <- isTRUE(import$is_zero_versionable)
+
+      #This template is "zero versionable"
+      #When this selected template "is zero versionable" AND it is the most current client reporting template
+      if (isTRUE(zeroable)) {
+        currentest <- DBPOOL %>% dbGetQuery("
+          select exists(
+            select true
+            from p_rsf.reporting_imports ri
+            where ri.import_id = $1::int
+              and not exists(
+                select true
+                from p_rsf.reporting_imports ri_c
+                inner join p_rsf.reporting_templates rt on rt.template_id = ri_c.template_id
+                where rt.is_client_reporting_template = true
+                  and ri_c.import_rsf_pfcbl_id = ri.import_rsf_pfcbl_id
+                  and ri_c.reporting_asof_date >= ri.reporting_asof_date
+                  and ri_c.import_time > ri.import_time
+              )
+           )::bool as currentest_client_template",
+           params=list(import$import_id))
+        currentest <- currentest$currentest_client_template
+        
+        if (isFALSE(currentest)) {
+          zeroable <- FALSE
+        }
+      }
+      
+      if (isTRUE(zeroable)) {
+        ui <- actionButton(inputId="import_action_id_zeroversion",
+                           label="Create Zero Version",
+                           icon=icon("sun",style="color:orange"),
+                           class="btn-primary")
+      } else {
+        who <- DBPOOL %>% dbGetQuery("
+          select vai.users_name
+          from p_rsf.view_account_info vai
+          where vai.account_id = $1::text",
+          params=list(import$finalized_by_user_id))
+        
+        if (!empty(who)) {
+          who <- format_name_abbreviation(who$users_name)
+        } else {
+          who <- "Unknown"
+        }
+        
+        ui <- actionButton(inputId="server_datasets_review__action_finalize",
+                           label=paste0("Finalized by ",who),
+                           icon=icon("file-invoice-dollar",style="color:limegreen"),
+                           class="btn-secondary")
+      }
+    
+    } else {
+      import_indicator_flags <- IMPORT_FLAGS_SELECTED()
+      
+      btnclass <- {
+        
+        #no flags at all...unexpected but no problem
+        if (empty(import_indicator_flags)) {
+          "btn-success"
+          
+        #show not be allowed to finalize
+        } else if (!empty(import_indicator_flags[is_new_status==TRUE & (flag_is_billing_attention==TRUE | flag_is_client_attention==TRUE)])) {
+          "btn-secondary"
+        
+        #allowed to finalize (but with warning) because some New flags are hidden from view due to filters
+        } else if (length(setdiff(IMPORT_FLAGS_SELECTED()[is_new_status==TRUE,unique(indicator_flag_id)],IMPORT_FLAGS_SELECTED_SUMMARY()$indicator_flag_id))) {
+          "btn-warning"
+          
+        #no "new" flags and no filters hiding flags.
+        } else {
+          "btn-success"
+        }
+      }
+      
+      ui <- actionButton(inputId="server_datasets_review__action_finalize",
+                         label=paste0("Finalize for Billing"),
+                         icon=icon("file-invoice-dollar",style=fifelse(btnclass=="btn-success",
+                                                                       yes="color:limegreen",
+                                                                       no="color:black")),
+                         class=btnclass)
+    }
+})
 #Title for datasets review panel in "review tab"
 output$datasets_review_title <- renderUI({
   
@@ -1871,7 +2219,7 @@ output$datasets_review_flags_summary <- DT::renderDataTable({
 })
 
 ###MAIN LISTINGS on "Uploads Tab"
-output$list_reporting_cohorts <- DT::renderDataTable({
+output$list_reporting_imports <- DT::renderDataTable({
   cohorts <- IMPORTS_LIST()
   
   if (!isTruthy(cohorts) || all(is.na(cohorts))) return (DT::datatable(data.frame(Error="There is no data to display"),
@@ -1892,7 +2240,7 @@ output$list_reporting_cohorts <- DT::renderDataTable({
                         entity_name,
                         reporting_asof_date_label=paste("<div style='display:flex;flex-direction:row;flex-wrap:nowrap;'>",
                                                         "  <div style='display:flex;flex-grow:1'>",reporting_asof_date_label,
-                                                        "  <div style='display:flex;flex-shrink:1;'>",zeroversion,"</div>",
+                                                        #"  <div style='display:flex;flex-shrink:1;'>",zeroversion,"</div>",
                                                         "</div>"),
                         file_name=paste("<div style='display:flex;flex-direction:row;flex-wrap:nowrap;'>",
                                           "<div style='display:flex;flex-shrink:1'>",download,"</div>",
@@ -1905,7 +2253,8 @@ output$list_reporting_cohorts <- DT::renderDataTable({
                         users_name,
                         upload_text,
                         flags,
-                        delete)]
+                        delete,
+                        is_finalized)]
   
   trashButton <- paste0("<div>
                         <i class='fa fa-trash icon-trash pointer' 
@@ -1919,13 +2268,16 @@ output$list_reporting_cohorts <- DT::renderDataTable({
   DT::datatable(cohorts,
                 rownames = FALSE,
                 fillContainer=TRUE,
+                
                 #          0        1      2            3             4    5    6       7                           
-                colnames=c("Review","Name","As-Of Date","Source Name","By","On","Flags",trashButton),
+                colnames=c("Review","Name","As-Of Date","Source Name","By","On","Flags",trashButton,"is_finalized"),
                 #filter="top",
                 escape = FALSE, #Shouldn't be any HTML escapable text
                 options=list(
                   dom="tir",
                   scrollY="70vh",
+                  #scrollX=FALSE,
+                  #bAutoWidth = FALSE,
                   #scrollCollapse=TRUE,
                   paging=TRUE,
                   pageLength=250,
@@ -1933,17 +2285,36 @@ output$list_reporting_cohorts <- DT::renderDataTable({
                   ordering=F,
                   #autoWidth=TRUE,
                   columnDefs = list(list(className = 'dt-left', targets = c(1,2,3,4)),  #Zero-based targets
-                                    list(className = 'dt-center', targets = c(0,5,6,7)))
+                                    list(className = 'dt-center', targets = c(0,5,6,7)),
+                                    list(targets=8,visible=F))
                   #,
                   #initComplete = JS("function(settings, json) {$(this.api().table().header()).css({'white-space' : 'nowrap'});}")
                 )) %>% 
-    formatStyle(columns=c(0,1,2,3,4,6,7),whiteSpace="nowrap") %>%
-    formatStyle(columns=0,minWidth="50px",width="50px") %>%   #Eye
-    formatStyle(columns=1,minWidth="100px",width="150px") %>% #Name
-    formatStyle(columns=2,minWidth="50px",width="75px") %>%   #Date
-    formatStyle(columns=3,minWidth="150px",width="200px") %>% #Source
-    formatStyle(columns=4,minWidth="100px") %>%
-    formatStyle(columns=5,minWidth="50px") %>%
-    formatStyle(columns=6,minWidth="75px") %>%
-    formatStyle(columns=7,minWidth="25px")
+    formatStyle(
+      columns = 1, # Appled to any column just to target the parent row/table structure
+      `width` = "100%"
+    ) %>%
+    formatStyle(columns=c(1,2,3,4,6,7,8),whiteSpace="nowrap") %>%
+    formatStyle(columns=1,minWidth="50px",width="50px") %>%   #Eye
+    formatStyle(columns=2,minWidth="100px",width="20%") %>% #Name
+    formatStyle(columns=3,minWidth="50px",width="75px") %>%   #Date
+    #formatStyle(columns=4,minWidth="150px",width="200px") %>% #Source
+    #formatStyle(columns=4,minWidth="150px",width="200px"
+    formatStyle(columns = 4,
+      # Apply standard CSS rules for ellipses
+      #`white-space` = "nowrap",
+      `overflow` = "hidden",
+      `text-overflow` = "ellipsis",
+      `min-width` = "150px",
+      `max-width` = "450px",
+      `width` = "80%" # Truncates when the column hits 200px
+    ) %>% #Source
+    
+    formatStyle(columns=5,minWidth="100px") %>%
+    formatStyle(columns=6,minWidth="50px") %>%
+    formatStyle(columns=7,minWidth="75px") %>%
+    formatStyle(columns=8,minWidth="25px") %>%
+    formatStyle(columns=4, #file name
+                valueColumns="is_finalized",
+                fontWeight = styleEqual(c(TRUE,FALSE),c("normal","bold")))
 })

@@ -3,6 +3,8 @@
 do_pendingCalculations <- function(schedulePool,
                                    scheduleCalcEnv) {
 
+ 
+  
   pending_calcs <- unlist(schedulePool %>% dbGetQuery("
   select exists(select true from p_rsf.rsf_data_calculation_evaluations)::bool as ending
   "))
@@ -40,40 +42,42 @@ do_pendingCalculations <- function(schedulePool,
       pending_calcs <- sum(as.numeric(stale$calculations))
       rsf_indicators <- db_indicators_get_labels(pool=schedulePool)
       
-      for (i in 1:nrow(stale)) {
+      for (i in seq_len(nrow(stale))) {
         cat(paste0("Calculating ",
                    stale[i,calculations],
                    " pending calculations for ",
                    stale[i,pfcbl_name],
                    " from ",as.character(stale[i,calculation_asof_date]),"\n"))
 
+        if (is.null(schedulePool) || !pool::dbIsValid(schedulePool)) {
+          stop("Database connection is invalid")
+        }
+        
+        if (is.null(scheduleCalcEnv) || !scheduleCalcEnv$validConnection()) {
+          stop("Dremio connection is invalid")
+        }
+
+        #debugtime <- function(...) { cat(...,"\n") }
+        
         tryCatch({
           
-          msgs <- character()
-          
-          withCallingHandlers({
-            rsf_program_calculate(pool=schedulePool,
-                                  rsf_indicators=rsf_indicators,
-                                  rsf_pf_id=stale[i,rsf_pf_id],
-                                  for_import_id=NA,
-                                  reference_asof_date=today(), #when are future (and therefore probably erroneous) calculations relevant? When we ask for them 
-                                                               #only. Eg, no data upload will ever encounter these because data uploads are always in the present
-                                                               #(unless uploading some future-defined term value--but even then, it would have no influence on anything present)
-                                  status_message= function(...) { invisible(NULL) },
-                                  CALCULATIONS_ENVIRONMENT = scheduleCalcEnv)
-          },
-          message = function(m) {
-            msgs <<- c(msgs, conditionMessage(m))
-            invokeRestart("muffleMessage")
-          })
-          
+
+          rsf_program_calculate(pool=schedulePool,
+                                rsf_indicators=rsf_indicators,
+                                rsf_pf_id=stale[i,rsf_pf_id],
+                                for_import_id=NA,
+                                maximum_computation_date=(ceiling_date(today(),"quarter")-1), #when are future (and therefore probably erroneous) calculations relevant? When we ask for them 
+                                                             #only. Eg, no data upload will ever encounter these because data uploads are always in the present
+                                                             #(unless uploading some future-defined term value--but even then, it would have no influence on anything present)
+                                status_message= function(...) { invisible(NULL) },
+                                #status_message = function(...) { print(paste0("rsf_program_calculate: ",paste0(as.character(unlist(as.list(...))),collapse="#"))) },
+                                CALCULATIONS_ENVIRONMENT = scheduleCalcEnv)
         },
-        message = function(m) { invisible(NULL) },
-        warning = function(w) { cat(paste0("WARNING: skipping ",stale[i,pfcbl_name],"\n",
-                                            "WARNING: ",conditionMessage(w),"\n")) 
-          },
-        error = function(e)  { cat(paste0("WARNING: skipping ",stale[i,pfcbl_name],"\n",
-                                           "WARNING: ",conditionMessage(e),"\n")) 
+        warning = function(w) { cat(paste0("WARNING: skipping ",stale[i,pfcbl_name],"\n\n",
+                                           "WARNING: ",conditionMessage(w),"\n\n")) 
+        },
+        error = function(e)  { cat(paste0("ERROR: skipping ",stale[i,pfcbl_name],"\n\n",
+                                          "ERROR: ",conditionMessage(e),"\n\n")) 
         })
       }
       

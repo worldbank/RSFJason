@@ -102,6 +102,9 @@ SELECTED_PROGRAM <- eventReactive(SELECTED_PROGRAM_ID(), {
   setDT(program)
   if (empty(program) || !isTruthy(program)) return (showNotification(type="error",ui=h2("The selected program does not exist (or no longer exists)")))
   
+  program[,status_is_closed:=FALSE]
+  program[!is.na(deactivated_in_reporting_asof_date) & (today() > deactivated_in_reporting_asof_date),
+             status_is_closed:=TRUE]
   
   return (program)
 },ignoreNULL=FALSE)
@@ -177,8 +180,10 @@ SELECTED_PROGRAM_FACILITIES_LIST <- eventReactive(list(SELECTED_PROGRAM_ID(),
   
   setDT(facilities)
   facilities[,permissions:=mapply(strsplit,x=permissions,split=",",fixed=T)]
+  facilities[,status_is_closed:=FALSE]
+  facilities[!is.na(deactivated_in_reporting_asof_date) & (today() > deactivated_in_reporting_asof_date),
+             status_is_closed:=TRUE]
   
-
   return (facilities)
 }, ignoreNULL=FALSE, ignoreInit = TRUE)
 
@@ -201,7 +206,8 @@ SELECTED_PROGRAM_FACILITIES_AND_PROGRAM_LIST <- eventReactive(SELECTED_PROGRAM_F
                name,
                id,
                sys_name,
-               created_in_reporting_asof_date)]
+               created_in_reporting_asof_date,
+               status_is_closed)]
   } else {
     program <- NULL
   }
@@ -212,13 +218,16 @@ SELECTED_PROGRAM_FACILITIES_AND_PROGRAM_LIST <- eventReactive(SELECTED_PROGRAM_F
     facilities <- facilities[,.(rsf_pfcbl_id,
                                 rsf_program_id,
                                 rsf_facility_id,
-                                nickname=facility_name,
+                                nickname=paste0(facility_name,
+                                                fifelse(status_is_closed==TRUE," (closed)",
+                                                        "")),
                                 facility_name,
                                 pfcbl_category,
                                 name,
                                 id,
                                 sys_name,
-                                created_in_reporting_asof_date),
+                                created_in_reporting_asof_date,
+                                status_is_closed),
     ]
   } else {
     facilities <- NULL
@@ -247,6 +256,12 @@ SELECTED_PF_NAME <- eventReactive(SELECTED_PF_ID(), {
  }
   
 })
+
+SELECTED_PF <- eventReactive(SELECTED_PF_ID(), {
+  
+    SELECTED_PROGRAM_FACILITIES_AND_PROGRAM_LIST()[rsf_pfcbl_id==SELECTED_PF_ID()]
+})
+
 
 #Populates select input to filter on client/facility name
 observeEvent(SELECTED_PROGRAM_FACILITIES_AND_PROGRAM_LIST(), {
@@ -288,7 +303,8 @@ observeEvent(SELECTED_PROGRAM_FACILITIES_AND_PROGRAM_LIST(), {
 
     facilities_choices <- c(`All Projects`="-1",
                             setNames(as.character(facilities$rsf_pfcbl_id),
-                                     facilities$nickname))
+                                     paste0(facilities$nickname,ifelse(is.na(facilities$id),"",
+                                                                        paste0(" ",facilities$id)))))
     facility_selected <- "-1" #means "ALL" 
 
     if (!is.null(session$userData$server_programs__selected_facility) &&

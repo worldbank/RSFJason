@@ -8,7 +8,8 @@ rsf_computation_fx_conversion <- function(pool,
                                           update_fx_table_function=NULL,
                                           add_data_flag_function=NULL,
                                           add_fx_conversions_function=NULL,
-                                          CALCULATIONS_ENVIRONMENT)
+                                          CALCULATIONS_ENVIRONMENT,
+                                          flags.fxrates=FALSE)
 {
   
   if (!is.data.table(computation)) stop("Computation must be a data.table")
@@ -326,7 +327,18 @@ rsf_computation_fx_conversion <- function(pool,
                                            force.global = FALSE,
                                            CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
           
-#browser()
+          fx_issues<- fx_rates[!is.na(message)]
+          
+          if (!empty(fx_issues)) {
+          
+            for (i in 1:nrow(fx_issues)) {
+              add_data_flag_function(rsf_pfcbl_id=fx_issues[i,rsf_pfcbl_id],
+                                     check_name="sys_fx_conversion",
+                                     check_message=fx_issues[i,message])
+              
+            }
+          }
+          
           if (!empty(fx_rates[is.na(exchange_rate) & fx_pfcbl_category=="global"])) {
             
             print("fx_requirements[is.na(fx_rate)] :")
@@ -440,8 +452,8 @@ rsf_computation_fx_conversion <- function(pool,
                                                             toTitleCase(fx_indicators_fail$fx_pfcbl_category)," in '",
                                                             fx_indicators_fail$indicator_name,"' but {NOTHING} is reported for ",
                                                             as.character(fx_indicators_fail$exchange_rate_date),
-                                                            ". If this RSF Program expects to use System-calculated FX rates for ",fx_indicators_fail$currency_ratio,
-                                                            ", then RSF Program must not monitor '",fx_indicators_fail$indicator_name,"'"))
+                                                            ". If this RSF expects to use System-calculated FX rates for ",fx_indicators_fail$currency_ratio,
+                                                            ", then RSF must not monitor '",fx_indicators_fail$indicator_name,"'"))
               }
             }
           }
@@ -547,7 +559,7 @@ rsf_computation_fx_conversion <- function(pool,
               value=fx$fx_to)
           
           
-          if (!is.null(add_data_flag_function)) {
+          if (!is.null(add_data_flag_function) && isTRUE(flags.fxrates)) {
             
             add_data_flag_function(rsf_pfcbl_id=unlist(fx$rsf_pfcbl_ids),
                                    check_name="sys_fx_conversion",

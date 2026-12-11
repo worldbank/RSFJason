@@ -8,7 +8,7 @@ SERVER_ADMIN_INDICATORS_CALCULATIONS_PENDING <- reactiveVal(0)
 SERVER_ADMIN_INDICATORS_DELETE_INDICATOR_ID <- reactiveVal(NA)
 #RSF_INDICATORS is used by all the admin screens to have a full list of indicators, etc
 RSF_INDICATORS <- eventReactive(list(LOGGEDIN(),
-                                  LOAD_SYSTEM_INDICATOR()), #will be called when a new indicator is created or deleted -- so refresh
+                                     LOAD_SYSTEM_INDICATOR()), #will be called when a new indicator is created or deleted -- so refresh
 {
 
   if (!LOGGEDIN()) return (NULL)
@@ -17,6 +17,16 @@ RSF_INDICATORS <- eventReactive(list(LOGGEDIN(),
 
   if (empty(indicators)) return (NULL)
 
+  classifications <- DBPOOL %>% dbGetQuery("
+    select
+    classification_id,
+    classification,
+    classification_group,
+    label
+    from p_rsf.indicator_classifications
+  ")
+  setDT(classifications)
+  
   if (any(indicators$redundancy_error,na.rm=T)) {
     bad_indicators <- indicators[redundancy_error==TRUE,
                                  .(indicator_name,
@@ -42,6 +52,16 @@ RSF_INDICATORS <- eventReactive(list(LOGGEDIN(),
                               h4("If a template is using redundant lables (this is bad practice), these may be specified in RSF Setup -> Template Setup, where header instructions may be added to dis-ambiguate these labels")))
     }
   }
+  
+  indicators[classifications,
+             `:=`(classification_group=i.classification_group,
+                  classification_label=i.label),
+             on=.(classification)]
+  
+  indicators[is.na(classification),
+             `:=`(classification_group="UNKNOWN",
+                  classification_label="Unknown")]
+  
   return (indicators)
   
 }, ignoreInit=FALSE, ignoreNULL=FALSE) #%>% debounce(100)
@@ -664,7 +684,7 @@ observeEvent(input$server_admin_indicators__save_indicator, {
       unit_fx_source <- "default"  
     }
   }
-  
+
   indicator_name <- normalizeIndicatorName(x=indicator_name,
                                            category=data_category,
                                            data_unit=data_unit,
@@ -879,7 +899,7 @@ observeEvent(input$server_admin_indicators__add_formula, {
   ui <- server_admin_indicator_formulas.module_ui_indicator_formula(id=ns(id),
                                                                     formula=as.list(new_formula),
                                                                     rsf_indicators=RSF_INDICATORS(),
-                                                                    start.collapsed=start.collapsed)
+                                                                    start.collapsed=TRUE) #pretty much always want this.
   
   server_admin_indicator_formulas.module_session_indicator_formula(id=ns(id),
                                                                    module_id=id,
@@ -1007,10 +1027,12 @@ output$admin_system_edit_indicator_default_UI <- renderUI({
 
 output$admin_system_edit_indicator_fx_UI <- renderUI({ 
   
-  indicator <- SERVER_ADMIN_INDICATORS.SELECTED_SYSTEM_INDICATOR()
-  indicator_type <- as.character(input$admin_system_edit_indicator_type)
-  indicator_unit <- as.character(input$admin_system_edit_indicator_type_unit)
-  unit_fx_indicator_id <- as.numeric(input$admin_system_edit_indicator__unit_fx_indicator_id)
+  indicator <- SERVER_ADMIN_INDICATORS.SELECTED_SYSTEM_INDICATOR()               #reactice
+  indicator_type <- as.character(input$admin_system_edit_indicator_type)         #reactive
+  indicator_unit <- as.character(input$admin_system_edit_indicator_type_unit)    #reactive  
+  indicator_category <- as.character(input$admin_system_edit_indicator_category) #reactive
+  
+  unit_fx_indicator_id <- isolate(as.numeric(input$admin_system_edit_indicator__unit_fx_indicator_id)) #not reactive
   
   ui <- NULL
   
@@ -1027,7 +1049,7 @@ output$admin_system_edit_indicator_fx_UI <- renderUI({
     allowed_indicators <- RSF_INDICATORS()[data_type=="currency" & 
                                            data_unit=="LCU" & 
                                            indicator_id != indicator$indicator_id &
-                                           data_category == indicator$data_category
+                                           data_category == indicator_category
                                            ][order(indicator_name)][,.(indicator_id,indicator_name)]
     allowed_indicators <- setNames(allowed_indicators$indicator_id,allowed_indicators$indicator_name)
     unit_fx_indicator_id_ui <- div(style="display:flex;flex-direction:row;flex-grow:1;min-width:300px;padding-right:15px;",
@@ -1039,19 +1061,24 @@ output$admin_system_edit_indicator_fx_UI <- renderUI({
     shinyjs::runjs(paste0("Shiny.setInputValue('admin_system_edit_indicator__unit_fx_indicator_id','')"))
   }
   
-  unit_fx_indicator_id_is_calculated <- {
-    if (!isTruthy(unit_fx_indicator_id)) {
-      FALSE
-    } else {
-      has_calculations <- DBPOOL %>% dbGetQuery("select exists(select true from p_rsf.indicator_formulas indf where indf.indicator_id = $1::int)::bool",unit_fx_indicator_id)
-      has_calculations <- as.logical(unlist(has_calculations))
-      has_calculations
-    }
-  }
+  # unit_fx_indicator_id_is_calculated <- {
+  #   if (!isTruthy(unit_fx_indicator_id)) {
+  #     FALSE
+  #   } else {
+  #     has_calculations <- DBPOOL %>% dbGetQuery("select exists(select true from p_rsf.indicator_formulas indf where indf.indicator_id = $1::int)::bool",unit_fx_indicator_id)
+  #     has_calculations <- as.logical(unlist(has_calculations))
+  #     has_calculations
+  #   }
+  # }
+
+  # if ( (indicator$is_currency_affected %in% TRUE) || #means is calculated and has parameters that are currency data types
+  #      (isTruthy(unit_fx_indicator_id) && unit_fx_indicator_id_is_calculated==FALSE) #It's set a unit FX indicator ID and THAT indicator is NOT calculated (if it is, that calculation's settings will apply)
+  #    ) {
   
-  if ( (indicator$is_currency_affected %in% TRUE) || #means is calculated and has parameters that are currency data types
-       (isTruthy(unit_fx_indicator_id) && unit_fx_indicator_id_is_calculated==FALSE) #It's set a unit FX indicator ID and THAT indicator is NOT calculated (if it is, that calculation's settings will apply)
-     ) {
+  #Currency indicators that are not defined by a cntrolling indiator should defined how FX should be applied (where its applicable)
+  if (isTruthy(indicator_type) && indicator_type=="currency" &&
+      !isTruthy(unit_fx_indicator_id)) {
+    
     unit_fx_method_source_ui <- div(style="display:flex;flex-direction:row;flex-grow:2",
                                     div(style="display:flex;flex-direction:row;min-width:200px;",
                                         selectizeInput(inputId="admin_system_edit_indicator__unit_fx_method",
@@ -1066,6 +1093,7 @@ output$admin_system_edit_indicator_fx_UI <- renderUI({
                                                        choices=c(Default="default",
                                                                  Global="global"),
                                                        selected=indicator$unit_fx_source)))
+    
   } else {
     shinyjs::runjs(paste0("Shiny.setInputValue('admin_system_edit_indicator__unit_fx_method','')"))
     shinyjs::runjs(paste0("Shiny.setInputValue('admin_system_edit_indicator__unit_fx_source','')"))
@@ -1604,7 +1632,7 @@ observeEvent(input$server_admin_indicators__recalculate_pending, {
              DBPOOL %>% rsf_program_calculate(rsf_indicators=RSF_INDICATORS(),
                                               rsf_pf_id=id,
                                               for_import_id=NA,
-                                              reference_asof_date=today(),
+                                              maximum_computation_date=(ceiling_date(today(),"quarter")-1),
                                               status_message=progress_status_message,
                                               CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
              

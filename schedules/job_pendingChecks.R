@@ -49,32 +49,31 @@ do_pendingChecks <- function(schedulePool,
                    stale[i,pfcbl_name],
                    " from ",as.character(stale[i,check_asof_date]),"\n"))
 
+        if (is.null(schedulePool) || !pool::dbIsValid(schedulePool)) {
+          stop("Database connection is invalid")
+        }
+        
+        if (is.null(scheduleCalcEnv) || !scheduleCalcEnv$validConnection()) {
+          stop("Dremio connection is invalid")
+        }
         
         tryCatch({
-          
-          msgs <- character()
-          
-          withCallingHandlers({
-            rsf_program_check(pool=schedulePool,
-                              rsf_pf_id=stale[i,rsf_pf_id],
-                              rsf_indicators=rsf_indicators,
-                              for_import_id=NA,  #when for_import_id is unassigned, will assign to the last-uploaded import by date.
-                              check_consolidation_threshold=NA,
-                              reference_asof_date=NULL,
-                              CALCULATIONS_ENVIRONMENT = scheduleCalcEnv,
-                              status_message= function(...) { invisible(NULL) })
-          },
-          message = function(m) {
-            msgs <<- c(msgs, conditionMessage(m))
-            invokeRestart("muffleMessage")
-          })
+
+          rsf_program_check(pool=schedulePool,
+                            rsf_pf_id=stale[i,rsf_pf_id],
+                            rsf_indicators=rsf_indicators,
+                            for_import_id=NA,  #when for_import_id is unassigned, will assign to the last-uploaded import by date.
+                            check_consolidation_threshold=NA,
+                            maximum_computation_date=(ceiling_date(today(),"quarter")-1),
+                            CALCULATIONS_ENVIRONMENT = scheduleCalcEnv,
+                            status_message= function(...) { invisible(NULL) })
+
         },
-        message = function(m) { invisible(NULL) },
-        warning = function(w) { cat(paste0("WARNING: skipping ",stale[i,pfcbl_name],"\n",
-                                            "WARNING: ",conditionMessage(w),"\n")) 
-          },
-        error = function(e)  { cat(paste0("WARNING: skipping ",stale[i,pfcbl_name],"\n",
-                                           "WARNING: ",conditionMessage(e),"\n")) 
+        warning = function(w) { cat(paste0("WARNING: skipping ",stale[i,pfcbl_name],"\n\n",
+                                            "WARNING: ",conditionMessage(w),"\n\n")) 
+        },
+        error = function(e)  { cat(paste0("ERROR: skipping ",stale[i,pfcbl_name],"\n\n",
+                                           "ERROR: ",conditionMessage(e),"\n\n")) 
         })
         
       }

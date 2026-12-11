@@ -24,33 +24,26 @@ div(style="background-color:white;padding:10px;",
               #######################
               tabPanel("Uploads List",
                        value="list",
-                       fluidRow(column(width=12,
-                                       div(style="padding-top:5px;min-width:1200px",
-                                       DT::dataTableOutput(outputId="list_reporting_cohorts",width="100%")))),
-                       fluidRow(column(width=12,
-                                       #shinyjs::hidden(
-                                       # downloadButton(outputId="server_datasets_import_action_id_download",
-                                       #                label="Download Template",
-                                       #                class="btn btn-success",
-                                       #                icon=icon("download"))
-                                       #)
-                                       #doesn't work when hidden.
-                                       
-                                       style="width:100%;display:flex;flex-flow:row wrap;margin-left:10px;margin-right:10px;",
+                       fluidRow(div(style="width:100%;display:flex;flex-flow:row wrap;padding-left:10px;padding-right:10px;margin-bottom:5px",
+                                #       div(style="padding-top:5px;min-width:1200px",
+                                       DT::dataTableOutput(outputId="list_reporting_imports",width="100%"))),
+                                #),
+                       fluidRow(div(style="width:100%;display:flex;flex-flow:row wrap;padding-left:10px;padding-right:10px;",
                                        
                                        div(style="display:flex;flex-flow:row;",
                                            div(style="display:flex;flex-flow:row",
                                                downloadButton(outputId="server_datasets_import_action_id_download",
                                                       label=NULL,
                                                       class="btn btn-light btn-outline-light btn-sm",
-                                                      icon=NULL)),
+                                                      icon=NULL))
+                                           ,
                                            div(style="display:flex;flex-flow:row;",
                                                downloadButton(outputId="server_datasets_import_action_id_zeroversion",
                                                               label=NULL,
                                                               class="btn btn-light btn-outline-light btn-sm",
-                                                              icon=NULL)))
+                                                              icon=NULL))
                                        ))),
-              
+              ),
               #########################
               tabPanel("Dataset Review",value="review",
                        shinyjs::hidden(
@@ -106,39 +99,13 @@ div(style="background-color:white;padding:10px;",
                                                                                      }")))
                                        ),
                                        
-                                       # div(style="display:flex;min-width:250px;flex-shrink:2;flex-flow:row nowrap;margin-right:10px;",
-                                       #     name="flag_options_filters",
-                                       #     selectizeInput(inputId="cohort_view_flag_indicator_classifications",
-                                       #                    multiple=FALSE,
-                                       #                    label="Priority Indicator Flags",
-                                       #                    width="100%",
-                                       #                    choices="",
-                                       #                    selected="",
-                                       #                    options=list(placeholder="Nothing flagged"))
-                                       # ),
                                        
                                        div(style="display:flex;text-align:center;flex-grow:1;flex-flow:row nowrap;",
-                                           div(" ")
+                                           div(style="margin-top:25px;",
+                                             uiOutput(outputId="server_datasets_review__action_zero_billing")
+                                           )
                                        ),
-                                       # div(style="display:flex;min-width:120px;text-align:center;flex-flow:row nowrap;margin-right:10px;",
-                                       #   div(style="display:flex;text-align:center;flex-flow:column nowrap;",
-                                       #               div(tags$label(
-                                       #                 div(style="display:flex;flex-flow:row nowrap",
-                                       #                     "Active Flags: ",
-                                       #                     textOutput(outputId="cohort_view_reported_flags_active_total",inline=TRUE)))),
-                                       #               div(style='text-align:center',
-                                       #                       htmlOutput(outputId="cohort_view_html_flags_active",inline=TRUE)))
-                                       # ),
-                                       # div(style="display:flex;min-width:120px;text-align:center;flex-flow:row nowrap;margin-right:10px;",
-                                       #   div(style="display:flex;text-align:center;flex-flow:column nowrap;",
-                                       #       div(tags$label(
-                                       #         div(style="display:flex;flex-flow:row nowrap",
-                                       #             "Resolved Flags: ",
-                                       #             textOutput(outputId="cohort_view_reported_flags_resolved_total",inline=TRUE)))),
-                                       #      div(style='text-align:center',
-                                       #          htmlOutput(outputId="cohort_view_html_flags_resolved",inline=TRUE)))
-                                       # ),
-                                       
+                                  
                                        div(style="display:flex;min-width:120px;text-align:center;flex-flow:row nowrap;margin-right:10px;",
                                            div(style="margin-top:25px;",
                                                downloadButton(outputId="datasets_review_download_flags_action",
@@ -147,7 +114,7 @@ div(style="background-color:white;padding:10px;",
                                                           icon=icon("file-export")))
                                        ),
                                        
-                                       div(style="display:flex;min-width:120px;text-align:center;flex-flow:row nowrap;margin-right:10px;",
+                                       div(style="display:flex;min-width:120px;text-align:center;flex-flow:row nowrap;margin-right:10px;margin-left:25px;",
                                           div(style="margin-top:25px;",
                                               actionButton(inputId='cohort_action_dashboard',
                                                             label="Dashboard",
@@ -165,8 +132,9 @@ div(style="background-color:white;padding:10px;",
                                                  )
                                           )
                                  )
-                                 
-                                )
-                            ))
-                       ))
+                          )
+                        )
+              ) #end review panle
+            ) #end tab panel
+          ) #end tabset panel
 )

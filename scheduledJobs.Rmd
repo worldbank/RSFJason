@@ -65,6 +65,8 @@ evalq({
        here::here("R","rsf_program_check.R"),
        here::here("R","rsf_program_perform_calculations.R"),
        here::here("R","rsf_program_perform_checks.R"),
+       here::here("R","rsf_program_ensure_reporting_calculations.R"),
+
        here::here("R","db_program_get_stale_calculations.R"),
        here::here("R","db_program_get_stale_checks.R"),
        here::here("R","db_indicators_get_labels.R"),
@@ -107,22 +109,43 @@ invisible(
 
 }
 
-RSF_MANAGEMENT_APPLICATION_ID <- "4608A309E2E38860DC98FAC53F967CF2"
-scheduleApps <- dbStart(database="ARL")
 
-
-ACCOUNT_SYS_CALCULATOR <- do.call(
-  db_user_login,
-  append(list(pool=scheduleApps,
-              application_hashid=RSF_MANAGEMENT_APPLICATION_ID),
-         yaml.load_file(here::here("credentials","credentials-account-rsf-sys-calculator.yaml"))))
+# RSF_MANAGEMENT_APPLICATION_ID <- "4608A309E2E38860DC98FAC53F967CF2"
+# scheduleApps <- dbStart(database="ARL")
+# 
+# 
+# ACCOUNT_SYS_CALCULATOR <- do.call(
+#   db_user_login,
+#   append(list(pool=scheduleApps,
+#               application_hashid=RSF_MANAGEMENT_APPLICATION_ID),
+#          yaml.load_file(here::here("credentials","credentials-account-rsf-sys-calculator.yaml"))))
 
 
 scheduleCalcEnv <- rsf_calculations_initialize_enivonment(dremioConnect())
 schedulePool <- dbStart(database=DATABASE_LOCATION)
 
+{
+  if (is.null(schedulePool)) stop("schedulePool is NULL")
+  if (!is(schedulePool,"Pool")) stop("schedulePool is not a Pool object")
+  if (!isTRUE(pool::dbIsValid(schedulePool))) stop("schedulePool is not valid")
+
+}
+
 IS_DEPLOYED <- grepl("worldbank\\.org",Sys.getenv("CONNECT_SERVER"),ignore.case=T)
 IS_DEPLOYED <- nzchar(Sys.getenv("CONNECT_CONTENT_GUID"))
+
+run_jobs <- dbGetQuery(schedulePool,
+                       "select default_value from p_rsf.program_settings where setting_name = 'jobs_run_all'")
+
+run_jobs <- as.logical(unlist(run_jobs))
+
+
+if (isFALSE(run_jobs)) {
+  IS_DEPLOYED <- FALSE
+}
+
+#IS_DEPLOYED <- TRUE #testing
+#debugtime <- function(...) { cat(...) }
 
 # IS_DEPLOYED <- grepl(
 #   "rstudio-connect",
@@ -131,6 +154,15 @@ IS_DEPLOYED <- nzchar(Sys.getenv("CONNECT_CONTENT_GUID"))
 # )
 
 
+
+```
+
+
+```{r}
+
+if (isFALSE(run_jobs)) {
+  message("CANCELLING JOBS: select default_value from p_rsf.program_settings where setting_name = 'jobs_run_all' is false")
+}
 
 ```
 
@@ -174,8 +206,6 @@ if (isTRUE(IS_DEPLOYED)) {
 
 ```{r }
 pending_checks <- 0
-#IS_DEPLOYED <- TRUE #testing
-#debugtime <- function(...) { cat(...) }
 
 if (isTRUE(IS_DEPLOYED)) {
   message("RUNNING do_pendingChecks()")
@@ -194,13 +224,12 @@ if (isTRUE(IS_DEPLOYED)) {
 ### Finalizing Jobs
 ```{r complete, message=FALSE }
 
-scheduleCalcEnv$closeConnections()
 
-poolClose(schedulePool)
-poolClose(scheduleApps)
+try(pool::poolClose(schedulePool),silent=TRUE)
+#try(pool::poolClose(scheduleApps),silent=TRUE)
 
 scheduleCalcEnv <- NULL
 schedulePool <- NULL
-scheduleApps <- NULL
+#scheduleApps <- NULL
 
 ```

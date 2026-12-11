@@ -1,9 +1,9 @@
 db_program_get_stale_checks <- function(pool,
                                         rsf_pf_id,
-                                        limit_future=today()) {
+                                        maximum_computation_date=(ceiling_date(today(),"quarter")-1)) {
   
   if (length(rsf_pf_id)==0) stop("Invalid request")
-  if (length(limit_future)==0) limit_future <- NA
+  if (length(maximum_computation_date)==0) maximum_computation_date <- NA
   t1 <- Sys.time()
   
   #For OBA the stale checks being grouped here reduced download size from 1.5BG to 5.6Mb!!!  And massively reduced download time
@@ -59,7 +59,7 @@ db_program_get_stale_checks <- function(pool,
       req.computation_group,
       lcu.data_unit_value",
      params=list(rsf_pf_id,
-                 as.character(limit_future)))
+                 as.character(maximum_computation_date)))
   
   
   
@@ -116,7 +116,7 @@ db_program_get_stale_checks <- function(pool,
 #                         icf.check_formula_id,
 #                       	coalesce(pglcu.data_unit_value,lcu.data_unit_value)",
 #                        params=list(rsf_pf_id,
-#                                    limit_future))
+#                                    maximum_computation_date))
   
   checks[["check_rsf_pfcbl_ids"]] <- lapply(checks[["check_rsf_pfcbl_ids"]],function(x) as.numeric(strsplit(x,split=',',fixed=T)[[1]]))
   checks[["current_evaluation_ids"]] <- lapply(checks[["current_evaluation_ids"]],function(x) as.numeric(strsplit(x,split=',',fixed=T)[[1]]))

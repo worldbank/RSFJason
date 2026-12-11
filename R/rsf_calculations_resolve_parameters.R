@@ -36,8 +36,8 @@ rsf_calculations_resolve_parameters <- function(calculations,
   #For .all or .conflicts, a .timeseries value is resolved.  Which should not be a resolved parameter as it is a list element of .all
   #so resolve parameter requirements based on all
   #but we don't want to automatically include timeries.unit or timeseries.reporteddate since these are present generally for a .all request
-  if (any(grepl("timeseries$",request_indicator_variables$parameter_variable),na.rm=T)) {
-    request_indicator_variables <- request_indicator_variables[!(grepl("timeseries$",request_indicator_variables$parameter_variable))]
+  if (any(grepl("timeseries$|timeseries\\.[a-z]+$",request_indicator_variables$parameter_variable),na.rm=T)) {
+    request_indicator_variables <- request_indicator_variables[!(grepl("timeseries$|timeseries\\.[a-z]+$",request_indicator_variables$parameter_variable))]
   }
   
   

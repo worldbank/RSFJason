@@ -1,12 +1,12 @@
 
 db_program_get_stale_calculations <- function(pool,
                                               rsf_pf_id,
-                                              limit_future=today()) 
+                                              maximum_computation_date=(ceiling_date(today(),"quarter")-1)) 
 {
    
   
 
-  if (length(limit_future)==0) limit_future <- NA
+  if (length(maximum_computation_date)==0) maximum_computation_date <- NA
   
       
       t1 <- Sys.time()
@@ -198,7 +198,7 @@ db_program_get_stale_calculations <- function(pool,
           and ((ep.fx_priority is true and ind.data_type = 'currency_ratio')
                or ep.fx_priority is not true)",
        params=list(rsf_pf_id,
-                   as.character(limit_future)))
+                   as.character(maximum_computation_date)))
       
 #       calculations <- dbGetQuery(pool,"
 #         with evaluation_priority as (
@@ -359,7 +359,7 @@ db_program_get_stale_calculations <- function(pool,
 #           and ((ep.fx_priority is true and ind.data_type = 'currency_ratio')
 #                or ep.fx_priority is not true)",
 #                                  params=list(rsf_pf_id,
-#                                              as.character(limit_future)))
+#                                              as.character(maximum_computation_date)))
       
       
       setDT(calculations)

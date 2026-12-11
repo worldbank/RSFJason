@@ -136,7 +136,7 @@ parse_template_IFC_QR2018 <- function(pool,
         stop("Error: unable to read unique template reporting date from named regions S_DET and S_QDD.")
       }
       
-      if (reporting_asof_date >= today()) {
+      if (reporting_asof_date > (ceiling_date(today(),"quarter")-1)) {
         stop(paste0("Invalid reporting QDD date: ",reporting_asof_date," is in the FUTURE!  This is not possible. Verify the QDD date is correct?"))
       }
       reporting_asof_date
@@ -470,7 +470,7 @@ parse_template_IFC_QR2018 <- function(pool,
                                 indicator_id=as.numeric(NA), #will be auto-assigned to reporting indicator
                                 reporting_asof_date=reporting_asof_date,
                                 check_name="sys_flag_indicator_not_found",
-                                check_message=paste0("Lists Sheet for list with header name \"",label,"\" on ",original_col_num,original_row_num))]
+                                check_message=paste0("LABEL [Lists] [",label,"] on ",original_col_num,original_row_num))]
             
             unfound_labels <- unfound_labels[,.(rsf_pfcbl_id,
                                                 indicator_id,
@@ -1031,7 +1031,7 @@ parse_template_IFC_QR2018 <- function(pool,
                               indicator_id=as.numeric(NA), #will be auto-assigned to reporting indicator
                               reporting_asof_date=reporting_asof_date,
                               check_name="sys_flag_indicator_not_found",
-                              check_message=paste0("Summary Tab Row ",original_row_num," Column ",header_row," \"",label,"\""))]
+                              check_message=paste0("LABEL [Summary] [",label,"] Column ",header_row," Row ",original_row_num))]
           
           unfound_labels <- unfound_labels[,.(rsf_pfcbl_id,
                                               indicator_id,
@@ -1648,8 +1648,8 @@ parse_template_IFC_QR2018 <- function(pool,
           
           data_labels <- data_labels[ignore==F]
           
-          mismatch_labels[,check_message:=paste0("QReport Column ",original_col_num," label ",
-                                                 paste0(unique(paste0("'",label,"' (row ",original_row_num,")")),collapse=" AND "),
+          mismatch_labels[,check_message:=paste0(
+                                                 paste0(unique(paste0("LABEL [QReport] [",label,"]  Column ",original_col_num," Row ",original_row_num)),collapse=" AND "),
                                                   " match: ",paste0("'",unique(indicator_name),"'",collapse=" OR "),
                                                  " Importing COL",original_col_num," into ",paste0(unique(indicator_name[header_row==selected]),collapse=", ")," because ",
                                                  fcase(any(hidden,na.rm=T),
@@ -1726,7 +1726,7 @@ parse_template_IFC_QR2018 <- function(pool,
                               indicator_id=as.numeric(NA), #will be auto-assigned to reporting indicator
                               reporting_asof_date=reporting_asof_date,
                               check_name="sys_flag_indicator_not_found",
-                              check_message=paste0("QReport Tab column ",original_col_num," row ",header_row,"  \"",label,"\""))]
+                              check_message=paste0("LABEL [QReport] [",label,"] column ",original_col_num," row ",header_row))]
           
           unfound_labels <- unfound_labels[,.(rsf_pfcbl_id,
                                               indicator_id,

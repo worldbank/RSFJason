@@ -209,9 +209,9 @@ SERVER_SETUP_CHECKS__FILTERED_CHECKS <- eventReactive(c(RSF_CHECKS(),
     monitored_checks <- monitored_checks[check_pfcbl_category==cfilter]
   }
   
-  if (isTruthy(tfilter) && any(tfilter==monitored_checks$type_class)) {
+  if (isTruthy(tfilter) && any(tfilter==monitored_checks$check_type)) {
     
-    monitored_checks <- monitored_checks[type_class %in% tfilter]
+    monitored_checks <- monitored_checks[check_type %in% tfilter]
   }
   
   return (monitored_checks)
@@ -337,7 +337,7 @@ observeEvent(input$server_setup_checks__recheck_run, {
                                                   rsf_pf_id=facility$rsf_pfcbl_id,
                                                   for_import_id=NA,
                                                   check_consolidation_threshold=NA,
-                                                  reference_asof_date=NULL,
+                                                  maximum_computation_date=(ceiling_date(today(),"quarter")-1), 
                                                   CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT,
                                                   status_message=progress_status_message)
                    })

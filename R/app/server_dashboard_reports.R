@@ -176,7 +176,7 @@ SERVER_DASHBOARD_DO_LOAD <- function(for_facility_sys_names=NA,
       
     } 
     
-    if (grepl("^program_|^sys_program_",for_indicator_names) &
+    if (any(grepl("^program_|^sys_program_",for_indicator_names),na.rm=T) &
         isTruthy(SELECTED_PROGRAM_ID()>0) &
         !any(SELECTED_PROGRAM_ID() %in% facility_rsf_pfcbl_ids,na.rm=T)) {
       
@@ -196,22 +196,27 @@ SERVER_DASHBOARD_DO_LOAD <- function(for_facility_sys_names=NA,
     
     #means for_facility_sys_names was not NA
     if (!empty(SERVER_DASHBOARD_VALID_ASOF_DATES())) {
-      for_asof_ranks <- na.omit(suppressWarnings(as.numeric(for_asof_dates)))
-      asof_dates <- c(for_asof_ranks,
-                      SERVER_DASHBOARD_VALID_ASOF_DATES()[text_date %in% for_asof_dates,date_rank])  #requested as specific dates
-      asof_dates <- as.character(asof_dates)
+      #for_asof_ranks <- na.omit(suppressWarnings(as.numeric(for_asof_dates)))
+      asof_dates <- SERVER_DASHBOARD_VALID_ASOF_DATES()[as.character(date_rank)  %in% for_asof_dates |
+                                                        as.character(date_value) %in% for_asof_dates |
+                                                        as.character(text_date)  %in% for_asof_dates,
+                                                        date_rank]  #requested as specific dates
+      asof_dates <- as.character(unique(asof_dates))
+      if (!length(asof_dates)) asof_dates <- NULL
     }
     
     if (any(tolower(for_asof_dates) %in% c("all","inf"),na.rm=T)) asof_dates <- c("Inf")
     
-    if (is.null(asof_dates) && length(for_asof_dates) >0 && !anyNA(suppressWarnings(as.numeric(for_asof_dates)))) {
+    if (is.null(asof_dates) &&         #ie, empty VALID_ASOF_DATES() 
+        length(for_asof_dates) > 0 &&  #and RUN_OPTIONS requests for_asof_dates
+        !anyNA(suppressWarnings(as.numeric(for_asof_dates)))) { #and all submitted as date ranks
       asof_dates <- for_asof_dates
     }
     
     if (!is.null(asof_dates)) {
-      asof_dates <- sort(unique(asof_dates))
       
-      SERVER_DASHBOARD_RUN_OPTIONS$asof_dates <- unique(asof_dates)
+      asof_dates <- sort(unique(asof_dates))
+      SERVER_DASHBOARD_RUN_OPTIONS$asof_dates <- unique(asof_dates) #Will always be date ranks
     }
   }
   
@@ -432,7 +437,7 @@ observeEvent(input$server_dashboard_reports__save_facilities, {
 })
 
 SERVER_DASHBOARD_REPORTS_function_CURRENT_PARAMETERS <- function() {
-  
+ 
   dashboard_settings <- reactiveValuesToList(SERVER_DASHBOARD_RUN_OPTIONS)
   
   for_program_name <- SELECTED_PROGRAM()$sys_name
@@ -481,31 +486,52 @@ SERVER_DASHBOARD_REPORTS_function_CURRENT_PARAMETERS <- function() {
   
   
   for_asof_dates <- as.character(NA)
-  valid_dates<- SERVER_DASHBOARD_VALID_ASOF_DATES()
+  valid_dates <- SERVER_DASHBOARD_VALID_ASOF_DATES()
   
-  if (all(valid_dates$date_rank %in% SERVER_DASHBOARD_RUN_OPTIONS$asof_dates) ||
-      any(SERVER_DASHBOARD_RUN_OPTIONS$asof_dates=="Inf")) {
-    for_asof_dates <- c("Inf")
+  #Inf means full history 
+  if (length(SERVER_DASHBOARD_RUN_OPTIONS$asof_dates)==1 &&
+      any(tolower(SERVER_DASHBOARD_RUN_OPTIONS$asof_dates)=="inf")) {
     
+    for_asof_dates <- valid_dates[date_rank > 0,date_rank]
+    
+  } else if (length(SERVER_DASHBOARD_RUN_OPTIONS$asof_dates)==1 &&
+             all(grepl("^\\d+:\\d+$",SERVER_DASHBOARD_RUN_OPTIONS$asof_dates,ignore.case=T))) {
+    
+    for_asof_dates <- tryCatch({
+                        ranks <- suppressWarnings(as.numeric(eval(parse(text=SERVER_DASHBOARD_RUN_OPTIONS$asof_dates))))
+                        ranks <- na.omit(ranks)
+                        if (!length(ranks)) {
+                          1 
+                        } else {
+                          ranks
+                        }
+                       },
+                       error=function(e) { 1 })
   } else {
-    valid_dates <- SERVER_DASHBOARD_VALID_ASOF_DATES()
-    run_dates <- na.omit(suppressWarnings(as.numeric(SERVER_DASHBOARD_RUN_OPTIONS$asof_dates)))
+    req_dates <- trimws(unlist(strsplit(as.character(SERVER_DASHBOARD_RUN_OPTIONS$asof_dates),",")))
     
-    #If the most recent rank is selected, assume selection via recentest
-    if (any(run_dates==1) &&
-        any(run_dates==max(valid_dates$date_rank)) &&
-        nrow(valid_dates[date_rank > 0]) > 3) {
-      for_asof_dates <- c(run_dates,
-                          (run_dates-1-max(valid_dates$date_rank)))
-    } else if (any(run_dates==1)) {
-      for_asof_dates <- run_dates
-    } else if (any(run_dates==max(valid_dates$date_rank))) {
-      for_asof_dates <- c((run_dates-1-max(valid_dates$date_rank)))
-    } else {
-      for_asof_dates <- run_dates
-    }
+    #valid_dates <- SERVER_DASHBOARD_VALID_ASOF_DATES()
+    #run_dates <- na.omit(suppressWarnings(as.numeric(SERVER_DASHBOARD_RUN_OPTIONS$asof_dates)))
+    for_asof_dates <- valid_dates[as.character(date_rank) %in% as.character(req_dates) |
+                                  as.character(text_date) %in% as.character(req_dates) |
+                                  as.character(date_value) %in% as.character(req_dates),
+                                  date_rank]
+    # #If the most recent rank is selected, assume selection via recentest
+    # if (any(run_dates$date_rank==1) &&                #We are selecting the most recent time
+    #     any(run_dates==max(valid_dates$date_rank)) && #We are selecting the oldest time
+    #     nrow(valid_dates[date_rank > 0]) > 3) {       #We have 3+ times (ie, there's more than only current and previous 2QRs of data time available)
+    #   for_asof_dates <- c(run_dates,
+    #                       (run_dates-1-max(valid_dates$date_rank)))
+    # } else if (any(run_dates$date_rank==1)) { #We've selected most recent (but not oldest, different timeseries timeline)
+    #   for_asof_dates <- run_dates
+    # } else if (any(run_dates==max(valid_dates$date_rank))) {
+    #   for_asof_dates <- c((run_dates-1-max(valid_dates$date_rank)))
+    # } else {
+    #   for_asof_dates <- run_dates
+    # }
     
   }
+
   printed_dates <- ymd(valid_dates[as.numeric(for_asof_dates)]$date_value)
   
   for_title <- paste0(for_title," - ",
@@ -572,6 +598,33 @@ observeEvent(input$server_dashboard_reports__action_save, {
   if (!save_facilities) {
     parameters$for_facility_names <- as.character(NA)
   }
+
+  for_asof_dates <- parameters$for_asof_dates
+  valid_dates <- SERVER_DASHBOARD_VALID_ASOF_DATES()[as.character(date_rank) %in% as.character(for_asof_dates) |
+                                                     as.character(text_date) %in% as.character(for_asof_dates) |
+                                                     as.character(date_value) %in% as.character(for_asof_dates)]
+  
+  if (empty(valid_dates)) {
+    
+    for_asof_dates <- as.character(1)
+    
+  } else if (nrow(valid_dates)==1) {
+    
+    for_asof_dates <- valid_dates$date_rank
+    
+  } else if (nrow(valid_dates)==2) {
+    
+    for_asof_dates <- as.character(valid_dates$date_rank)
+    
+  } else if (seteqal(valid_dates$date_rank,SERVER_DASHBOARD_VALID_ASOF_DATES()[date_rank > 0,date_rank])) {
+    
+    for_asof_dates <- "Inf"
+    
+  } else if (all(diff(valid_dates$date_rank))==1 && all(valid_dates$date_rank >=0)) {
+    for_asof_dates <- paste0(min(valid_dates$date_rank),":",max(valid_dates$date_rank))
+  } else {
+    for_asof_dates <- paste0(sort(valid_dates$date_rank),collapse=",")
+  }
   
   report_title <- trimws(input$server_dashboard_reports__title)
   report_notes <- input$server_dashboard_reports__notes
@@ -602,14 +655,14 @@ observeEvent(input$server_dashboard_reports__action_save, {
       NULLIF($8::text,'[null]')::jsonb as for_asof_dates,
       NULLIF($9::text,'[null]')::jsonb as report_parameters
     returning report_id",
-    params=list(user_id,
+    params=list(USER_ID(),
                 report_is_public,
                 report_title,
                 report_notes,
                 parameters$for_program_name,
                 toJSON(parameters$for_facility_names),
                 toJSON(parameters$for_indicator_names),
-                toJSON(parameters$for_asof_dates),
+                toJSON(for_asof_dates),
                 toJSON(parameters$dashboard_settings)))
   })
   

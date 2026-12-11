@@ -35,6 +35,12 @@ parse_template_RSA <- function(pool,
                                                  include.relatives=TRUE) #RSA settings are relatively unique but may be recognized by unrelated facilities
   
   section_labels <- rsf_labels[action=="section"]
+
+  #since matching is done sequentially, match ignore last, then other, then match longer first (more specific to least specific)
+  section_labels <- section_labels[order(section_labels$template_header_section_name=="IGNORE",
+                                         section_labels$template_header_section_name=="OTHER",
+                                         -nchar(section_labels$label))]
+
   rsf_labels <- rsf_labels[action != "section"]
   
   reporting_flags <- data.table(rsf_pfcbl_id=numeric(0),
@@ -217,6 +223,8 @@ parse_template_RSA <- function(pool,
         
         for (i in 1:nrow(section_labels)) {
           lookup <- section_labels[i]$template_label_lookup #has been put through superTrim
+          
+          #Match chapter+section & na(sheet)
           g <- grepl(lookup,superTrim(paste0(pdfpages$chapter," ",pdfpages$section)),ignore.case=T) & is.na(pdfpages$sheet)
           if (length(g)) {
             set(pdfpages,
@@ -225,6 +233,7 @@ parse_template_RSA <- function(pool,
                 value=toupper(superTrim(section_labels[i]$template_header_section_name)))
           }
           
+          #match section & na(sheet)
           g <- grepl(lookup,superTrim(pdfpages$section),ignore.case=T) & is.na(pdfpages$sheet)
           if (length(g)) {
             set(pdfpages,
@@ -233,6 +242,7 @@ parse_template_RSA <- function(pool,
                 value=toupper(superTrim(section_labels[i]$template_header_section_name)))
           }
           
+          #match chapter only na(sheet)
           g <- grepl(lookup,superTrim(pdfpages$chapter),ignore.case=T) & is.na(pdfpages$sheet)
           if (length(g)) {
             set(pdfpages,
@@ -613,6 +623,7 @@ parse_template_RSA <- function(pool,
                                         .(rsf_pfcbl_id=for_rsf_pfcbl_id,
                                           indicator_id=as.numeric(NA),
                                           label=text,
+                                          label_formula=as.character(NA),
                                           data_source_index=paste0(section,":",paragraph))]))
   }
   
@@ -683,6 +694,7 @@ parse_template_RSA <- function(pool,
                             .(rsf_pfcbl_id=for_rsf_pfcbl_id,
                               label_header_id,
                               label=text,
+                              label_formula=as.character(NA),
                               data_source_index=paste0(section,":",paragraph,"#",action,"::",map_indicator_id,"_",map_formula_id,"_",map_check_formula_id))]
   
   template_headers[rsf_labels,
@@ -750,7 +762,7 @@ parse_template_RSA <- function(pool,
                           indicator_id=as.numeric(NA), #will be auto-assigned to reporting indicator
                           reporting_asof_date=reporting_asof_date,
                           check_name="sys_flag_indicator_not_found",
-                          check_message=paste0(toupper(section)," paragraph ",paragraph,": [",trimws(text),"]"))]
+                          check_message=paste0("LABEL [",toupper(section),"] [",trimws(text),"] paragraph ",paragraph))]
 
       unfound_labels <- unfound_labels[,.(rsf_pfcbl_id,
                                           indicator_id,
@@ -795,7 +807,7 @@ parse_template_RSA <- function(pool,
                                        indicator_id=NA, #will be auto-assigned to reporting indicator
                                        reporting_asof_date=reporting_asof_date,
                                        check_name='sys_flag_indicator_not_found',
-                                       check_message=paste0("No mapping found for DEFAULT assignment for header ",toupper(section)," paragraph ",paragraph,": [",text,"] (should action be set to Ignore?)"))]
+                                       check_message=paste0("LABEL [",toupper(section),"] [",text,"] paragraph ",paragraph,": No mapping found for DEFAULT assignment. Should action be set to Ignore?"))]
       
       reporting_flags <- rbindlist(list(reporting_flags,
                                         mapped_actions))
@@ -939,7 +951,7 @@ parse_template_RSA <- function(pool,
                               indicator_id=as.numeric(NA), #will be auto-assigned to reporting indicator
                               reporting_asof_date=reporting_asof_date,
                               check_name="sys_flag_indicator_not_found",
-                              check_message=paste0("Failed to map '",indicator_name,"' for header: ",parse_label," USING [",toupper(section)," paragraph ",paragraph,": [",trimws(text),"]"))]
+                              check_message=paste0("LABEL [",toupper(section),"] [",parse_label,"] paragraph ",paragraph,": [",trimws(text),"]: Failed to map '",indicator_name))]
 
           unfound_labels <- unfound_labels[,.(rsf_pfcbl_id,
                                               indicator_id,
@@ -1408,7 +1420,7 @@ parse_template_RSA <- function(pool,
            check_name,
            check_message)
   
-  template_headers[,label_formula:=as.character(NA)]
+ # template_headers[,label_formula:=as.character(NA)]
   
   template <- list(reporting_import=reporting_import, #This is unusual.
                    cohort_pfcbl_id=for_rsf_pfcbl_id,

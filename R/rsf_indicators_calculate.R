@@ -2,7 +2,7 @@ rsf_indicators_calculate <- function(pool,
                                      rsf_indicators,
                                      rsf_data_wide,
                                      calculations,
-                                     flags.fx=FALSE,
+                                     flags.fxrates=FALSE,
                                      status_message=function(...) {},
                                      CALCULATIONS_ENVIRONMENT) { 
   
@@ -354,7 +354,8 @@ rsf_indicators_calculate <- function(pool,
       #here within the calculations to ensure the calc_data specific to THIS calculation filters out any collections level rsf_program_ids for
       #child-level calculations and ensure a 1:many relationship between primary program to facilities.  And also retains any data that could be used
       #in the same batch for many:many relationship between facilities and its program/collections
-      if (calculation$require_collections_filter==TRUE & any(names(calc_data)=="rsf_program_id",na.rm=T)) {
+      #calculation filter could be NA if metric has no formula (such as unit_fx_indicator)
+      if (isTRUE(calculation$require_collections_filter)==TRUE & any(names(calc_data)=="rsf_program_id",na.rm=T)) {
         primary_program_collection_filter <- dbGetQuery(pool,"
           select ids.rsf_program_id,ids.rsf_pfcbl_id
           from p_rsf.rsf_pfcbl_ids ids
@@ -566,18 +567,13 @@ rsf_indicators_calculate <- function(pool,
                                                check_name,
                                                check_message) {
               
-              #fx conversions generate a lot of noise. only keep for testing.
-              #flags.fx is equal to perform.text and therefore this flag can never be assigned to data.
-              if (check_name=="sys_fx_conversion" && flags.fx==FALSE) {
-                
-                NULL;
-              } else {
+
                 add_data_flag(rsf_pfcbl_id=rsf_pfcbl_id,
                               indicator_id=calculation$calculate_indicator_id,
                               check_name=check_name,
                               check_message=check_message,
                               formula_id=calculation$formula_id)
-              }
+              
             }
           
           
@@ -646,6 +642,7 @@ rsf_indicators_calculate <- function(pool,
                                                           update_fx_table_function=update_fx_table_function, 
                                                           add_data_flag_function=add_data_flag_function, #we don't flag the flags
                                                           add_fx_conversions_function=add_fx_conversions_function,
+                                                          flags.fxrates=FALSE,
                                                           CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
               
               setnames(ts_fx_data,
@@ -711,6 +708,7 @@ rsf_indicators_calculate <- function(pool,
                                                           update_fx_table_function=update_fx_table_function, 
                                                           add_data_flag_function=add_data_flag_function, #we don't flag the flags
                                                           add_fx_conversions_function=add_fx_conversions_function,
+                                                          flags.fxrates=FALSE,
                                                           CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
               
               setnames(ts_fx_data,
@@ -740,6 +738,7 @@ rsf_indicators_calculate <- function(pool,
                                                      update_fx_table_function=update_fx_table_function, 
                                                      add_data_flag_function=add_data_flag_function, #we don't flag the flags
                                                      add_fx_conversions_function=add_fx_conversions_function,
+                                                     flags.fxrates=FALSE,
                                                      CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT) #if fx rates change we don't redo checks
         }
       }

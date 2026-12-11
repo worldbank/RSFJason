@@ -1,6 +1,6 @@
 SERVER_SETUP_INDICATORS_LIST_REFRESH <- reactiveVal(0)
 SERVER_SETUP_INDICATORS_TOGGLE_SELECTED <- reactiveVal(c())
-SERVER_SETUP_INDICATORS_LIST <- eventReactive(c(RSF_INDICATORS(),
+SERVER_SETUP_INDICATORS_LIST <- eventReactive(list(RSF_INDICATORS(),
                                                 input$server_programs__selected_facility,
                                                 SERVER_SETUP_INDICATORS_LIST_REFRESH()), {
   
@@ -11,7 +11,8 @@ SERVER_SETUP_INDICATORS_LIST <- eventReactive(c(RSF_INDICATORS(),
   selected_rsf_pfcbl_id <- as.numeric(input$server_programs__selected_facility)
   if (!isTruthy(selected_rsf_pfcbl_id) ||
       !selected_rsf_pfcbl_id %in% SELECTED_PROGRAM_FACILITIES_AND_PROGRAM_LIST()$rsf_pfcbl_id) {
-    return(NULL)
+    
+      return(NULL)
   } 
     
   monitored_indicators <- DBPOOL %>% dbGetQuery("
@@ -56,8 +57,10 @@ SERVER_SETUP_INDICATORS_LIST <- eventReactive(c(RSF_INDICATORS(),
       (formulas.num >= 2) OR (formulas.num > 0 AND sis.formula_id is NULL) as calculation_has_variety,
       sis.formula_calculation_unit,
       sis.classification,
+      icl.label as classification_label,
       array_to_string(sis.formula_indicator_id_requirements,',') as formula_indicator_id_requirements
     from p_rsf.view_rsf_setup_indicator_subscriptions sis
+    left join p_rsf.indicator_classifications icl on icl.classification = sis.classification
     left join lateral (select count(*) num from p_rsf.indicator_formulas indf where indf.indicator_id = sis.indicator_id) as formulas on true
     left join lateral (select exists(select * from p_rsf.view_rsf_pfcbl_id_family_tree ft
                                      inner join p_rsf.rsf_data_current rdc on rdc.rsf_pfcbl_id = ft.to_family_rsf_pfcbl_id
@@ -124,7 +127,7 @@ SERVER_SETUP_INDICATORS_LIST <- eventReactive(c(RSF_INDICATORS(),
                                                  id=formula_html_id)]
 
   monitored_indicators[,formula_view:=""]
-  monitored_indicators[!is.na(formula_title),
+  monitored_indicators[!is.na(formula_title) | calculation_has_variety,
                        formula_view:=paste0("<div onmousedown='event.stopPropagation();' style='display:inline-block;'>",
                                              "<i class='fa fa-solid fa-calculator icon-edit pointer' ",
                                              "title='Click to assign or change calculation formula' ",
@@ -145,42 +148,23 @@ SERVER_SETUP_INDICATORS_LIST <- eventReactive(c(RSF_INDICATORS(),
 },
 ignoreInit  = FALSE,ignoreNULL=FALSE) %>% debounce(millis=100)
 
-SERVER_SETUP_INDICATORS_MODE_IS_SETUP <- eventReactive(input$ui_setup__indicator_setup_filter, {
-
-  sf <- as.logical(input$ui_setup__indicator_setup_filter)
-  if (is.na(sf)) { 
-    
-    return (FALSE)
-    
-  } else {
-    
-    if (sf==TRUE) {
-      
-      updateSelectizeInput(session=session,
-                           inputId="ui_setup__indicator_calculated_filter",
-                           selected = c("reported","formulas"))
-      
-      updateSelectizeInput(session=session,
-                           inputId="ui_setup__indicator_monitoring_filter",
-                           selected = c("all"))
-    }
-    
-    return (sf)
-  }
+SERVER_SETUP_INDICATORS_MODE_IS_SETUP <- eventReactive(input$ui_setup__indicator_category_filter, {
+                                                    
+  any(input$ui_setup__indicator_category_filter %in% "setup",na.rm=F)
+  
 },ignoreNULL=FALSE,ignoreInit = FALSE)
 
-SERVER_SETUP_INDICATORS_LIST_FILTERED <- eventReactive(c(SERVER_SETUP_INDICATORS_LIST(),
-                                                         input$ui_setup__indicator_monitoring_filter,
-                                                         input$ui_setup__indicator_category_filter,
-                                                         input$ui_setup__indicator_search_filter,
-                                                         input$ui_setup__indicator_calculated_filter,
-                                                         SERVER_SETUP_INDICATORS_MODE_IS_SETUP()), {
+SERVER_SETUP_INDICATORS_LIST_FILTERED <- eventReactive(list(SERVER_SETUP_INDICATORS_LIST(),
+                                                           input$ui_setup__indicator_monitoring_filter,
+                                                           input$ui_setup__indicator_category_filter,
+                                                           input$ui_setup__indicator_search_filter,
+                                                           input$ui_setup__indicator_classification_filter), {
   
   setup <- as.logical(input$ui_setup__indicator_setup_filter)
   mfilter <- input$ui_setup__indicator_monitoring_filter
   cfilter <- tolower(input$ui_setup__indicator_category_filter)
   sfilter <- tolower(input$ui_setup__indicator_search_filter)
-  xfilter <- tolower(input$ui_setup__indicator_calculated_filter)
+  xfilter <- tolower(input$ui_setup__indicator_classification_filter)
   
   monitored_indicators <- SERVER_SETUP_INDICATORS_LIST()
   SERVER_SETUP_INDICATORS_TOGGLE_SELECTED(c())
@@ -212,26 +196,21 @@ SERVER_SETUP_INDICATORS_LIST_FILTERED <- eventReactive(c(SERVER_SETUP_INDICATORS
    monitored_indicators <- monitored_indicators[has_reported==FALSE & is_subscribed==TRUE]
   } else if (isTruthy(mfilter) && mfilter=="auto") {
     monitored_indicators <- monitored_indicators[default_subscription==TRUE]
-  } else if (isTruthy(mfilter) && mfilter=="setup") {
-    monitored_indicators <- monitored_indicators[default_subscription==FALSE]
   }
   
-  xfilter_selected <- FALSE
-  if (!isTruthy(xfilter) || any(xfilter=="") || any(xfilter=="all")) xfilter_selected <- TRUE
-  
-  if (isTruthy(xfilter) && any(xfilter=="calculated")) {
-    xfilter_selected <- xfilter_selected | monitored_indicators$is_calculated==TRUE
-  } 
-  if (isTruthy(xfilter) && any(xfilter=="reported")) {
-    xfilter_selected <- xfilter_selected | monitored_indicators$is_calculated==FALSE
+
+  if (!isTruthy(xfilter) || any(xfilter=="") || any(xfilter=="all")) {
+    NULL;
+  } else {
+    monitored_indicators <- monitored_indicators[classification %in% xfilter]
   }
-  if (isTruthy(xfilter) && any(xfilter=="formulas")) {
-    xfilter_selected <- xfilter_selected | monitored_indicators$calculation_has_variety==TRUE
-  }
-  monitored_indicators <- monitored_indicators[xfilter_selected]
   
   if (SERVER_SETUP_INDICATORS_MODE_IS_SETUP()) {
-    monitored_indicators <- monitored_indicators[data_category %in% c("facility","client")]
+    if (SELECTED_PF()$pfcbl_category %in% "program") {
+      cfilter <- "progam"
+    } else {
+      cfilter <- c("facility","client")
+    }
   }
   
   if (isTruthy(cfilter) && any(cfilter %in% monitored_indicators$data_category)) {
@@ -246,34 +225,41 @@ SERVER_SETUP_INDICATORS_LIST_FILTERED <- eventReactive(c(SERVER_SETUP_INDICATORS
                        ui=h3("Setup editing mode is only permitted for FACILITIES"))
       return (NULL)
     }
-    
+
     setup_data <- DBPOOL %>% dbGetQuery("
-      select 
-        sis.rsf_pfcbl_id,
-        ids.rsf_pfcbl_id as edit_rsf_pfcbl_id,
-        sis.indicator_id,
-        sis.is_calculated is false as is_editable,
-        ids.created_in_reporting_asof_date,
-        case when rdc.data_id is NULL then '{MISSING}'
-             when rdc.data_value is NULL then '{NOTHING}'
-        		 when rdc.data_unit is NOT NULL then rdc.data_value || ' ' || rdc.data_unit
-        		 else rdc.data_value end as data_value_text,
-        rdc.data_id
-        
-        from p_rsf.view_rsf_setup_indicator_subscriptions sis 
-        inner join p_rsf.view_rsf_pfcbl_id_family_tree ft on ft.from_rsf_pfcbl_id = sis.rsf_pfcbl_id
-                                                         and ft.to_pfcbl_category = sis.data_category
-                                                         and ft.to_pfcbl_rank <= 3 -- children only up to client (but could in theory return 2+ clients!)
-                                                         and ft.pfcbl_hierarchy in ('self','child')
-        inner join p_rsf.rsf_pfcbl_ids ids on ids.rsf_pfcbl_id = ft.to_family_rsf_pfcbl_id                                                         
-        left join lateral (select rdc.data_value,rdc.data_unit,rdc.data_id
-                           from p_rsf.rsf_data_current rdc 
-                           where rdc.rsf_pfcbl_id = ids.rsf_pfcbl_id
-                             and rdc.indicator_id = sis.indicator_id
-                           order by rdc.reporting_asof_date desc
-                           limit 1) as rdc on true
-      where sis.rsf_pfcbl_id = $1::int
-        and sis.filter_category_manager is true",
+      select
+        ids.rsf_pf_id as edit_rsf_pfcbl_id,
+        rsi.rsf_pfcbl_id,
+        rsi.indicator_id,
+        coalesce(rdc.reporting_asof_date,ids.created_in_reporting_asof_date) as edit_asof_date,
+        rdc.data_id,
+        rdc.reporting_asof_date,
+        rdc.data_value,
+        rdc.data_unit,
+        rsi.formula_id is NULL as is_editable,
+        p_rsf.rsf_data_value_unit(rdc.data_value, rdc.data_unit) as data_value_text
+      from p_rsf.rsf_setup_indicators rsi
+      inner join p_rsf.rsf_pfcbl_ids ids on ids.rsf_pfcbl_id = rsi.rsf_pfcbl_id
+      inner join p_rsf.indicators ind on ind.indicator_id = rsi.indicator_id
+      inner join p_rsf.view_rsf_pfcbl_id_family_tree ft on ft.from_rsf_pfcbl_id = rsi.rsf_pfcbl_id
+                                                       and ft.to_pfcbl_rank = ind.pfcbl_rank
+      left join lateral (
+        select 
+          rdc.data_id,
+          rdc.reporting_asof_date,
+          rdc.data_value,
+          rdc.data_unit,
+          rdc.is_calculated
+        from p_rsf.rsf_data_current rdc
+        where rdc.rsf_pfcbl_id = ft.to_family_rsf_pfcbl_id
+          and rdc.indicator_id = ind.indicator_id
+        order by
+          rdc.data_value is not null desc,
+          rdc.reporting_asof_date asc
+        limit 1
+      ) as rdc on true
+      where rsi.rsf_pfcbl_id = $1::int
+        and ind.pfcbl_rank <=3",
       params=list(selected_rsf_pfcbl_id))
     
   
@@ -293,26 +279,38 @@ ignoreInit = FALSE, ignoreNULL=FALSE) %>% debounce(250)
 ####################
 ###########OBSERVERS
 ####################
+observeEvent(RSF_INDICATORS(), {
+  indicators <- RSF_INDICATORS() 
+  
+  if(empty(indicators)) return (NULL)
+  
+  classifications <- unique(indicators[,.(classification,classification_label)])[order(classification_label)]
+  updateSelectizeInput(session=session,
+                       inputId="ui_setup__indicator_classification_filter",
+                       choices=setNames(classifications$classification,classifications$classification_label),
+                       selected="")
+  
+})
 
-observeEvent(input$ui_setup__indicator_search_filter, {
-  search <- input$ui_setup__indicator_search_filter
-  
-  if (isTruthy(search) && nchar(search) >=3) {
-    updateSelectizeInput(session=session,
-                         inputId="ui_setup__indicator_monitoring_filter",
-                         selected="")
-    
-    updateSelectizeInput(session=session,
-                         inputId="ui_setup__indicator_category_filter",
-                         selected="")
-    
-    updateSelectizeInput(session=session,
-                         inputId="ui_setup__indicator_calculated_filter",
-                         selected="")
-    
-  }
-  
-},ignoreNULL=FALSE,ignoreInit=TRUE)
+# observeEvent(input$ui_setup__indicator_search_filter, {
+#   search <- input$ui_setup__indicator_search_filter
+#   
+#   if (isTruthy(search) && nchar(search) >=3) {
+#     updateSelectizeInput(session=session,
+#                          inputId="ui_setup__indicator_monitoring_filter",
+#                          selected="")
+#     
+#     updateSelectizeInput(session=session,
+#                          inputId="ui_setup__indicator_category_filter",
+#                          selected="")
+#     
+#     updateSelectizeInput(session=session,
+#                          inputId="ui_setup__indicator_classification_filter",
+#                          selected="")
+#     
+#   }
+#   
+# },ignoreNULL=FALSE,ignoreInit=TRUE)
 
 observeEvent(input$action_setup_program_recalculate_reset, {
   
@@ -408,7 +406,7 @@ observeEvent(input$server_setup_indicators__recalculate_pending, {
                    DBPOOL %>% rsf_program_calculate(rsf_indicators=RSF_INDICATORS(),
                                                     rsf_pfcbl_id.family=facility$rsf_pfcbl_id,
                                                     for_import_id=NA,
-                                                    reference_asof_date=today(),
+                                                    maximum_computation_date=(ceiling_date(today(),"quarter")-1),
                                                     status_message=progress_status_message,
                                                     CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
                  })
@@ -807,7 +805,6 @@ observeEvent(input$ui_setup__indicators_monitored_table_cell_edit, {
   
   clicked_cell <- input$ui_setup__indicators_monitored_table_cell_edit
   
-  
   if (!isTruthy(clicked_cell) || length(clicked_cell) == 0) return (NULL)
   monitored_indicator <- SERVER_SETUP_INDICATORS_LIST_FILTERED()[clicked_cell$row]
   
@@ -815,15 +812,16 @@ observeEvent(input$ui_setup__indicators_monitored_table_cell_edit, {
   
   is_setup_mode <- SERVER_SETUP_INDICATORS_MODE_IS_SETUP()
   
-  order_col <- 5
-  notes_col <- 4
+  value_col <- 3
+  notes_col <- 5
   
   if (is_setup_mode) {
-    order_col <- 6
-    notes_col <- 5
+
+    # value_col <- 3
+    # notes_col <- 5
     
     #Edited the cell's setup value!
-    if (clicked_cell$col==4) {
+    if (clicked_cell$col==3) {
       
       withProgress(session=session,
                    message="Saving Setup Data", {
@@ -836,7 +834,7 @@ observeEvent(input$ui_setup__indicators_monitored_table_cell_edit, {
                                                             indicator_name,
                                                             indicator_sys_category=ind$indicator_sys_category,
                                                             data_category=ind$data_category,
-                                                            reporting_asof_date=created_in_reporting_asof_date,
+                                                            reporting_asof_date=edit_asof_date,
                                                             reporting_submitted_data_unit=as.character(NA),
                                                             reporting_submitted_data_value=as.character(clicked_cell$value),
                                                             reporting_submitted_data_formula=as.character(NA)
@@ -890,15 +888,17 @@ observeEvent(input$ui_setup__indicators_monitored_table_cell_edit, {
               rc.import_id  
             from p_rsf.rsf_pfcbl_ids ids
             inner join p_rsf.reporting_cohorts rc on rc.reporting_cohort_id = ids.created_by_reporting_cohort_id
-            where ids.rsf_pfcbl_id = $1::int",
+            where ids.rsf_pfcbl_id = $1::int
+            order by import_id desc
+                                          limit 1",
             params=list(setup_data$rsf_pfcbl_id))
           
-          setDT(reporting_cohort)
           DBPOOL %>% db_add_update_data_user(import_id = import$import_id,
                                              upload_data=setup_data,
                                              upload_user_id=USER_ID(),
-                                             rsf_indicators=RSF_INDICATORS(),
-                                             cohort_upload_data=setup_data)
+                                             rsf_indicators=RSF_INDICATORS())
+          
+          
         }
       
       })
@@ -906,7 +906,7 @@ observeEvent(input$ui_setup__indicators_monitored_table_cell_edit, {
   }
   
   #regardless of it being setup mode, user edited ordering or made notes.
-  if (clicked_cell$col %in% c(order_col,notes_col)) {
+  if (clicked_cell$col %in% notes_col) {
     if (clicked_cell$col==notes_col) {
       monitored_indicator[["subscription_comments"]] <- as.character(clicked_cell$value)
     }
@@ -995,35 +995,32 @@ output$ui_setup__indicators_monitored_table <- DT::renderDataTable({
                              onclick='event.stopPropagation();Shiny.setInputValue(\"server_setup_indicators__toggle_subscriptions\",-1,{priority:\"event\"})'>
                         </i></div>")
 
-
+#browser()
   if (is_setup_mode) {
     #browser()
-    reporting_asof_date <- ymd(unique(as.character(monitored_indicators$created_in_reporting_asof_date)))
+    #reporting_asof_date <- ymd(unique(as.character(monitored_indicators$created_in_reporting_asof_date)))
     setorder(monitored_indicators,
              data_category_rank,
              indicator_name,
              na.last=TRUE)
     
-    monitored_indicators <- monitored_indicators[,
-                                                 .(toggle_box,
-                                                   indicator_html,
-                                                   formula_name_html,
-                                                   formula_view,
-                                                   data_value_text,
-                                                   subscription_comments)]
-    dd <- DT::datatable(monitored_indicators,
+   
+    
+    dd <- DT::datatable(monitored_indicators[,
+                                             .(toggle_box,
+                                               indicator_html,
+                                               classification_label,
+                                               data_value_text,
+                                               formula_view,
+                                               subscription_comments,
+                                               is_editable)],
                         rownames = FALSE,
                         fillContainer=TRUE,
                         #extensions = "Select",
                         selection = "none",
-                        colnames=c(toggleButton,
-                                   "Indicator Name",
-                                   "Calculation",
-                                   "Formula",
-                                   paste0("Value@",format_asof_date_label(reporting_asof_date)),
-                                   "Notes"),
+                        colnames=c(toggleButton,"Indicator Name","Type","Setup Value","Formula","Notes","is_editable"),
                         editable=list(target = 'cell',
-                                      disable = list(columns = c(0,1,2,3),
+                                      disable = list(columns = c(0,1,2,4),
                                                      rows=which(monitored_indicators$is_editable==FALSE))), #c(0,1)))
                         escape = FALSE, #Shouldn't be any HTML escapable text
                         options=list(
@@ -1033,14 +1030,30 @@ output$ui_setup__indicators_monitored_table <- DT::renderDataTable({
                           ordering=F,
                           paging=F,
                           columnDefs = list(
+                            list(targets = 6, visible = FALSE),
                             list(targets = c(0,1), className = 'dt-left')))) %>%
-   
-      formatStyle(columns="data_value_text",
+      
+      formatStyle(columns=c(1,2,3),
                   target="cell",
-                  `width` = "150px",
                   `white-space`="nowrap") %>%
       
-      formatStyle(columns="subscription_comments",
+      # formatStyle(columns=3,
+      #             target="cell",
+      #             #`width` = "150px",
+      #             `white-space`="nowrap") %>%
+
+      formatStyle(columns=4,
+                  target="cell",
+                  `min-width` = "150px") %>%
+      
+      formatStyle(columns=4,
+                  valueColumns="is_editable",
+                  fontWeight = DT::styleEqual(
+                    c(FALSE, TRUE),
+                    c("normal", "bold")
+                  )) %>%
+      
+      formatStyle(columns=6,
                   target="cell",
                   `width` = "200px",
                   `white-space`="normal",

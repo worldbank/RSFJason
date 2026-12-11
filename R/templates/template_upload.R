@@ -47,33 +47,47 @@ template_upload <- function(pool,
     
     if (!empty(sys_flags)) {
       sys_flags <- unique(sys_flags) 
-      sys_flags[,
-                omit:=TRUE]
-      
-      #because we don't want data formatting flags to be added ad-nauseum if the data point doesn't change.
-      sys_flags[unique(template$pfcbl_data[inserted==TRUE,
-                                           .(rsf_pfcbl_id,
-                                             indicator_id,
-                                             reporting_asof_date)]),
-                omit:=FALSE,
+      sys_flags[template$pfcbl_data[,
+                                     .(inserted=as.logical(max(inserted))),
+                                     by=.(rsf_pfcbl_id,
+                                       indicator_id,
+                                       reporting_asof_date)],
+                inserted:=i.inserted,
                 on=.(rsf_pfcbl_id,
-                     #indicator_id,
+                     indicator_id,
                      reporting_asof_date)]
-      #entity reporting data is added during upload data and therefore not included in the pfcbl_data$inserted filter.  So ensure these are not excluded!
-      sys_flags[indicator_id %in% template$rsf_indicators[indicator_sys_category=="entity_reporting",indicator_id],
-                omit:=FALSE]
+
+      #Will be NA for entity_reporting
+      sys_flags[is.na(inserted),
+                inserted:=TRUE]
+      
+      # sys_flags[,
+      #           omit:=TRUE]
+      # 
+      # #because we don't want data formatting flags to be added ad-nauseum if the data point doesn't change.
+      # sys_flags[unique(template$pfcbl_data[inserted==TRUE,
+      #                                      .(rsf_pfcbl_id,
+      #                                        indicator_id,
+      #                                        reporting_asof_date)]),
+      #           omit:=FALSE,
+      #           on=.(rsf_pfcbl_id,
+      #                #indicator_id,
+      #                reporting_asof_date)]
+      # #entity reporting data is added during upload data and therefore not included in the pfcbl_data$inserted filter.  So ensure these are not excluded!
+      # sys_flags[indicator_id %in% template$rsf_indicators[indicator_sys_category=="entity_reporting",indicator_id],
+      #           omit:=FALSE]
       
       sys_flags[indicator_id %in% template$rsf_indicator_subscriptions[is_subscribed==FALSE,indicator_id], #it won't be uploaded at all if not-subscribed and won't receive the flag.
-                omit:=FALSE]
+                inserted:=FALSE]
       
       
       #flags generically assigned to NA indicator_id will be added onto entity reporting in flags upload
       sys_flags[is.na(indicator_id),
-                omit:=FALSE]
+                inserted:=TRUE]
       
-      sys_flags <- sys_flags[omit==FALSE]
+      sys_flags <- sys_flags[inserted==TRUE]
       sys_flags[,
-                omit:=NULL]
+                inserted:=NULL]
     }
      
     
@@ -317,9 +331,12 @@ template_upload <- function(pool,
           missing_terms[,
                         affected:=uploaded_parameters]
           
+          #Note server_datasets_review_flags uses gsub to edit html formatting for this check_message.
+          #Changing the message text can affect this behavior: ensure changes are replicated to regular expressions used in server_datasets_review_flags
+          #for rendering sys_facility_missing_term 
           missing_terms <- missing_terms[affected==TRUE]
-          missing_terms[,check_message:=paste0("Facility term is missing and monitored at Facility setup.\n",
-                                               "Enter value for '",parameter_name,"' in Facility Setup\n",
+          missing_terms[,check_message:=paste0("Facility term is missing and monitored in setup.\n",
+                                               "Edit Term [",parameter_name,"] in RSF Setup \n",
                                                "Or unsubscribe from ",toupper(metric)," that will fail to compute: ",metric_name,"[",formula_title,"]")]
           
           missing_terms <- missing_terms[,
@@ -486,27 +503,27 @@ template_upload <- function(pool,
                 check_formula_id:=as.numeric(NA)]
       
       db_add_update_checks(pool=pool,
-                               data_checks=sys_flags,
-                               for_import_id=template$reporting_import$import_id,
-                               consolidation_threshold=0,
-                               drop.timeseries.redundancies=TRUE)
+                           data_checks=sys_flags,
+                           for_import_id=template$reporting_import$import_id,
+                           consolidation_threshold=0,
+                           drop.timeseries.redundancies=TRUE)
       
     }
   }  
   
   
   t2 <- Sys.time()
-  reference_asof_date <- pmax(template$reporting_import$reporting_asof_date,
-                              ifelse(length(template$pfcbl_data$reporting_asof_date),
-                                     template$pfcbl_data$reporting_asof_date,
-                                     NA),
-                              na.rm=T)
+  maximum_computation_date <- pmax(template$reporting_import$reporting_asof_date,
+                                   ifelse(length(template$pfcbl_data$reporting_asof_date),
+                                          template$pfcbl_data$reporting_asof_date,
+                                          NA),
+                                   na.rm=T)
 
   processed_calculations <- rsf_program_calculate(pool=pool,
                                                   rsf_indicators=template$rsf_indicators,
                                                   rsf_pf_id=template$reporting_import$import_rsf_pfcbl_id,
                                                   for_import_id=template$reporting_import$import_id,
-                                                  reference_asof_date=reference_asof_date,
+                                                  maximum_computation_date=maximum_computation_date,
                                                   status_message = status_message,
                                                   CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
 
@@ -520,7 +537,7 @@ template_upload <- function(pool,
                                         rsf_pf_id=template$reporting_import$import_rsf_pfcbl_id,
                                         for_import_id=template$reporting_import$import_id,
                                         check_consolidation_threshold=0,
-                                        reference_asof_date=reference_asof_date,
+                                        maximum_computation_date=maximum_computation_date,
                                         status_message=status_message,
                                         CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
 

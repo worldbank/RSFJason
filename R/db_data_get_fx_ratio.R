@@ -100,8 +100,7 @@ db_data_get_fx_ratio <- function(pool,
     
     db_lookup_fx_ratios <- function(pool,
                                     lookup,
-                                    force.global,
-                                    retry=0) {
+                                    force.global) {
       
       force.global <- as.logical(force.global)
       if (is.na(force.global)) force.global <- FALSE
@@ -154,28 +153,20 @@ db_data_get_fx_ratio <- function(pool,
       })
       
       setDT(fx_ratios)
-      
-      if (!empty(fx_ratios[is_invalidated==TRUE]) & retry==0) {
+
+      fx_ratios[,is_recovery:=FALSE]
+      if (!empty(fx_ratios[is_invalidated==TRUE | is_unreported==TRUE])) {
         
-        rsf_indicators <- db_indicators_get_labels(pool=pool)
-        
-        invalidated <- fx_ratios[is_invalidated==TRUE,
-                                 reference_asof_date=max(exchange_rate_date),
-                                 by=.(rsf_pf_id=lookup_rsf_pfcbl_id)]
-        
-        for (i in 1:nrow(invalidated)) {
-          rsf_program_calculate(pool=pool,
-                                rsf_indicators=rsf_indicators,
-                                rsf_pf_id=invalidated[i,rsf_pf_id],
-                                for_import_id=NA,
-                                reference_asof_date=invalidated[i,reference_asof_date],
-                                status_message=status_message,
-                                CALCULATIONS_ENVIRONMENT = CALCULATIONS_ENVIRONMENT)
+        for (irow in which(fx_ratios$is_invalidated==TRUE | fx_ratios$is_unreported==TRUE)) {
+          
+          fxrate <- CALCULATIONS_ENVIRONMENT$get_IFC_FX_rate(exchange_rate_date=fx_ratios[irow,exchange_rate_date],
+                                                             currency_code_ratio=fx_ratios[irow,currency_ratio])
+          fx_ratios[irow,
+                    `:=`(exchange_rate=fxrate,
+                         is_invalidated=FALSE,
+                         is_recovery=force.global==FALSE & !is.na(fxrate))]
         }
-        return (db_lookup_fx_ratios(pool=pool,
-                                    lookup=lookup,
-                                    force.global=force.global,
-                                    retry=(retry+1)))
+        
       }
       return (fx_ratios)
     }
@@ -225,7 +216,8 @@ db_data_get_fx_ratio <- function(pool,
                 fx_indicator_id=i.fx_indicator_id,
                 exchange_rate_data_id=i.exchange_rate_data_id,
                 is_invalidated=i.is_invalidated,
-                is_unreported=i.is_unreported),
+                is_unreported=i.is_unreported,
+                is_recovery=i.is_recovery),
            on=.(lookup_rsf_pfcbl_id,
                 exchange_rate_date,
                 to_currency,
@@ -331,8 +323,8 @@ db_data_get_fx_ratio <- function(pool,
                           	alphabetic_lookup_ratio as data_unit,
                           	(timeofday())::timestamptz as modification_time,
                           	false as is_required,
-                            true as default_subscription,
-                            'metrics'
+                            'global' = 'global' as default_subscription,
+                            'reporting'
                            from new_currencies
                            returning indicator_id,label_id,data_unit
                           )
@@ -521,9 +513,10 @@ db_data_get_fx_ratio <- function(pool,
   }
   
   #Missing data IDs will result from global indicators going through the calc_fx block and saving new entries and new data_ids that now must be looked-up
-  missing_ids <- unique(fx_lookup[is.na(exchange_rate_data_id) |
-                                  is_invalidated==TRUE |
-                                  is_unreported==TRUE,
+  missing_ids <- unique(fx_lookup[fx_pfcbl_category=="global" & 
+                                  (is.na(exchange_rate_data_id) |
+                                   is_invalidated==TRUE |
+                                   is_unreported==TRUE),
                                   .(lookup_rsf_pfcbl_id,
                                     exchange_rate_date,
                                     to_currency,
@@ -550,29 +543,43 @@ db_data_get_fx_ratio <- function(pool,
                    from_currency)]
   }
     
+  
+  fx_lookup[,message:=as.character(NA)]
+  
   if (anyNA(fx_lookup$exchange_rate_data_id) || (ignore.validation==FALSE && any(fx_lookup$is_invalidated)) || any(fx_lookup$is_unreported)) {
-    bad_ids <- fx_lookup[is.na(exchange_rate_data_id) |
-                         is_invalidated==TRUE |
-                         is_unreported==TRUE]
-    bad_ids <- bad_ids[!(to_currency==from_currency)]
     
-    if (!empty(bad_ids)) {
-      bad_ids[,message:=paste0("FX lookup failed for ",
-                               currency_ratio," on ",
-                               as.character(exchange_rate_date)," using ",
-                               fx_pfcbl_category," indicator_id ",
-                               fx_indicator_id, " BECAUSE ",
-                               fcase(is.na(exchange_rate_data_id)==TRUE," exchange_rate_data_id is {MISSING}",
-                                     is_invalidated==TRUE,paste0("data_id #",exchange_rate_data_id," calculation is invalidated: ",
-                                                                 "This occurs when the currency ratio indicator ",fx_indicator_id,
-                                                                 " is pending validation; but another calculation queries its value first. ",
-                                                                 "This is usually a calculation sequencing problem and result of Jason calculator not calculating currency_ratio values before calculated formulas need them. ",
-                                                                 "Try modifying the indicator's fomula in a trivial way, such as appending a blank space, to reset the priority rank."),
-                                     is_unreported,paste0(fx_pfcbl_category," does not have a reporting entry for the requested date"),
-                                     default="Unknown"))]
-      #browser()
-      stop(paste0("Missing exchange_rate_data_id:\n",paste0(bad_ids$message,collapse="\n AND ")))
-    }
+    
+
+    fx_lookup[lookup_rsf_pfcbl_id != 0 &
+              is_recovery==TRUE & 
+              is.na(exchange_rate_data_id) &
+              is_unreported==TRUE,
+              message:=paste0(currency_ratio," FX rate was NOT reported for ",
+                              as.character(exchange_rate_date),
+                              ": Using IFC Global rate ",exchange_rate," ",currency_ratio,
+                              " as best-approximation but FX calculation should used client-reported rate per RSA (results may not be accurate and/or satisfy contractual requirements)")]
+    
+    fx_lookup[is.na(message) & 
+                (is.na(exchange_rate_data_id) |
+                   is_invalidated==TRUE |
+                   is_unreported==TRUE),
+              message:=paste0("FX lookup failed for ",
+                              fifelse(lookup_rsf_pfcbl_id==0,
+                                      "IFC GLOBAL",
+                                      "CLIENT REPORTED"),
+                              " rate on ",
+                              as.character(exchange_rate_date),": using ",exchange_rate," ",currency_ratio,
+                              " BECAUSE ",
+                              fcase(is.na(exchange_rate_data_id)==TRUE," exchange_rate_data_id is {MISSING} and never reported",
+                                    is_invalidated==TRUE,paste0("data_id #",exchange_rate_data_id," calculation is invalidated: ",
+                                                                "This occurs when the currency ratio indicator ",fx_indicator_id,
+                                                                " is pending validation; but another calculation queries its value first. ",
+                                                                "This is usually a calculation sequencing problem and result of Jason calculator not calculating currency_ratio values before calculated formulas need them. ",
+                                                                "Try modifying the indicator's fomula in a trivial way, such as appending a blank space, to reset the priority rank."),
+                                    is_unreported,paste0(fx_pfcbl_category," does not have a reporting entry for the requested date"),
+                                    default="Unknown FX Lookup Error. Verify results."))]
+    
+   
   }
   
   fx_lookup <- fx_lookup[,
@@ -585,7 +592,8 @@ db_data_get_fx_ratio <- function(pool,
                               exchange_rate,
                               fx_pfcbl_category,
                               fx_indicator_id,
-                              exchange_rate_data_id)]
+                              exchange_rate_data_id,
+                              message)]
   
   fx_lookup[,lookup_rsf_pfcbl_id:=NULL]
   setcolorder(fx_lookup,

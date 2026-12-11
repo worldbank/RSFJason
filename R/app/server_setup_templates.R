@@ -4,7 +4,8 @@ server_setup_template__header_module_server <- function(id,
                                                         RSF_INDICATORS,
                                                         RSF_INDICATOR_FORMULAS,
                                                         RSF_CHECK_FORMULAS,
-                                                        SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES) {
+                                                        SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES,
+                                                        SERVER_SETUP_TEMPLATES__REFRESH_HEADERS) {
   
   ns <- NS(id)
   modules <- isolate({ SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES() })
@@ -216,6 +217,7 @@ server_setup_template__header_module_server <- function(id,
          params=list(this.id()))
          
          removeUI(selector=paste0("#",ns("ui")))
+         SERVER_SETUP_TEMPLATES__REFRESH_HEADERS(SERVER_SETUP_TEMPLATES__REFRESH_HEADERS()+1)
        },
        warning = function(w) { showNotification(ui=h3("Failed to save: ",conditionMessage(w))) },
        error = function(e) { showNotification(ui=h3("Failed to save: ",conditionMessage(e))) })
@@ -412,6 +414,7 @@ RSF_TEMPLATES <- eventReactive(SELECTED_PROGRAM_ID(), {
 
 SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES <- reactiveVal(list())
 SERVER_SETUP_TEMPLATES__ACTIVE_HEADERS <- reactiveVal(c())
+SERVER_SETUP_TEMPLATES__REFRESH_HEADERS <- reactiveVal(0)
 
 observeEvent(RSF_TEMPLATES(), {
   
@@ -422,21 +425,28 @@ observeEvent(RSF_TEMPLATES(), {
                setNames(templates$template_id,
                         templates$template_name))
   
+  selected_template <- suppressWarnings(as.numeric(input$ui_setup__template_selected))
+  
+  if (!any(selected_template %in% templates$template_id)) {
+    selected_template <- ""
+  }
+
   updateSelectizeInput(session=session,
                        inputId="ui_setup__template_selected",
                        choices=choices,
-                       selected="")
-})
+                       selected=selected_template)
+},priority = 1000) #to ensure list is populated first
 
 
 
-SERVER_SETUP_TEMPLATES__SELECTED_TEMPLATE <- eventReactive(c(input$server_programs__selected_facility,
-                                                             input$ui_setup__template_selected), {
+SERVER_SETUP_TEMPLATES__SELECTED_TEMPLATE <- eventReactive(list(input$server_programs__selected_facility,
+                                                                input$ui_setup__template_selected,
+                                                                SERVER_SETUP_TEMPLATES__REFRESH_HEADERS()), {
   
   selected_template_id <- as.numeric(input$ui_setup__template_selected)
   selected_rsf_pfcbl_id <- as.numeric(input$server_programs__selected_facility)
   
-  if (!isTruthy(selected_rsf_pfcbl_id) || selected_rsf_pfcbl_id == -1) selected_rsf_pfcbl_id <- SELECTED_PROGRAM_ID()
+  #if (!isTruthy(selected_rsf_pfcbl_id) || selected_rsf_pfcbl_id == -1) selected_rsf_pfcbl_id <- SELECTED_PROGRAM_ID()
   
   if (!isTruthy(selected_template_id)) return (NULL)
   if (!isTruthy(selected_rsf_pfcbl_id)) return (NULL)
@@ -447,13 +457,13 @@ SERVER_SETUP_TEMPLATES__SELECTED_TEMPLATE <- eventReactive(c(input$server_progra
   
   template <- (RSF_TEMPLATES()[template_id==selected_template_id])
   template[,
-           selected_rsf_pfcbl_id:=selected_rsf_pfcbl_id]
+          selected_rsf_pfcbl_id:=selected_rsf_pfcbl_id]
   
   template[,
            selected_rsf_pfcbl_name:=selected_rsf_pfcbl_name]
   
   return (template)
-})
+},ignoreNULL = FALSE)
 
 SERVER_SETUP_TEMPLATES__SELECTED_TEMPLATE_DATA <- eventReactive(SERVER_SETUP_TEMPLATES__SELECTED_TEMPLATE(), {
   
@@ -461,17 +471,16 @@ SERVER_SETUP_TEMPLATES__SELECTED_TEMPLATE_DATA <- eventReactive(SERVER_SETUP_TEM
   
   if (empty(template)) return (NULL)
   
+  selected_rsf_pfcbl_id <- as.numeric(input$server_programs__selected_facility)
+  
   tdata <- DBPOOL %>% dbGetQuery("
   select * 
   from
   p_rsf.view_rsf_setup_template_headers fth
   where fth.template_id = $1::int
-    and fth.rsf_pfcbl_id = any(select ft.to_family_rsf_pfcbl_id
-                             from p_rsf.view_rsf_pfcbl_id_family_tree ft
-                             where ft.from_rsf_pfcbl_id = $2::int
-                               and ft.to_pfcbl_rank <= ft.from_pfcbl_rank)",
-                                 params=list(template$template_id,
-                                             template$selected_rsf_pfcbl_id))
+    and fth.rsf_pfcbl_id = $2",
+ params=list(template$template_id,
+             selected_rsf_pfcbl_id))
   return (tdata)
   
 },ignoreNULL = FALSE)
@@ -508,10 +517,12 @@ SERVER_SETUP_TEMPLATES__HEADER_ACTIONS <- eventReactive(SERVER_SETUP_TEMPLATES__
     
     headers[,
             module_id:=paste0("headerModule",header_id)]
-    
+    headers[,is_default:=!(action=="default")]
     setorder(headers,
-             template_header,
-             template_header_sheet_name)
+             is_default,
+             template_header_sheet_name,
+             template_header)
+    
     return(headers)
   }
 }, ignoreNULL = FALSE, ignoreInit = TRUE)
@@ -561,12 +572,28 @@ observeEvent(input$server_setup_templates__header_edit, {
                                                 RSF_INDICATORS=RSF_INDICATORS,
                                                 RSF_INDICATOR_FORMULAS=RSF_INDICATOR_FORMULAS,
                                                 RSF_CHECK_FORMULAS=RSF_CHECK_FORMULAS,
-                                                SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES=SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES)
+                                                SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES=SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES,
+                                                SERVER_SETUP_TEMPLATES__REFRESH_HEADERS=SERVER_SETUP_TEMPLATES__REFRESH_HEADERS)
+
       
-    insertUI(session=session,
-             selector="#ui_setup__templates_mapping_labels",
-             where="afterEnd",
-             ui=ui)
+    whereami <- which(headers$header_id==edit_header_id)
+    aboveme <- headers[whereami-1,header_id]
+
+    if (!length(whereami) || !length(aboveme) || whereami==1) {
+      insertUI(session=session,
+               selector="#ui_setup__templates_mapping_labels",
+               where="afterEnd",
+               ui=ui)
+    } else {
+      
+      sid <- paste0("headerModule",aboveme,"-ui")
+      
+      insertUI(session=session,
+               selector=paste0("#",ns(sid)),
+               where="afterEnd",
+               ui=ui)
+      
+    }
   }
   
 },ignoreInit=TRUE)
@@ -653,7 +680,8 @@ observeEvent(input$server_setup_templates__add, {
                                               RSF_INDICATORS = RSF_INDICATORS,
                                               RSF_INDICATOR_FORMULAS=RSF_INDICATOR_FORMULAS,
                                               RSF_CHECK_FORMULAS=RSF_CHECK_FORMULAS,
-                                              SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES=SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES)
+                                              SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES=SERVER_SETUP_TEMPLATES__ACTIVE_HEADER_MODULES,
+                                              SERVER_SETUP_TEMPLATES__REFRESH_HEADERS=SERVER_SETUP_TEMPLATES__REFRESH_HEADERS)
   
   insertUI(session=session,
            selector="#ui_setup__templates_mapping_labels",
@@ -678,26 +706,29 @@ output$ui_setup__templates_add_mapping_UI <- renderUI({
   return (ui)
 })
 
+
 output$ui_setup__templates_mapping_UI <- renderUI({
+
+  
   
   headers <- SERVER_SETUP_TEMPLATES__HEADER_ACTIONS()
-  req(SERVER_SETUP_TEMPLATES__SELECTED_TEMPLATE())
-  
-  
+  selected_template <- SERVER_SETUP_TEMPLATES__SELECTED_TEMPLATE()
+ 
   ui <- NULL
-  if (!empty(headers)) {
+  if (!empty(headers) && !empty(selected_template)) {
     
     headers_ui <- tagList()
     
-    for (h in 1:nrow(headers)) {
+    for (h in seq_len(nrow(headers))) {
       header <- headers[h]
       headers_ui[[length(headers_ui)+1]] <- server_setup_template__header_module_ui(id=ns(header$module_id),
                                                                                     header=header,
-                                                                                    template=SERVER_SETUP_TEMPLATES__SELECTED_TEMPLATE(),
+                                                                                    template=selected_template,
                                                                                     rsf_indicators=RSF_INDICATORS(),
                                                                                     is_static=TRUE)
     }
     ui <- headers_ui
+  
   
   } else {
     ui <- 
@@ -706,9 +737,16 @@ output$ui_setup__templates_mapping_UI <- renderUI({
                div(id="template_header_container_nothing_message",
                    p("Template has no custom header actions.  Click 'Add Header Action' to create new entry"))))
   }
-  
+ 
   return (ui)
 })
+
+
+outputOptions(
+  output,
+  "ui_setup__templates_mapping_UI",
+  suspendWhenHidden = FALSE
+)
 
 output$ui_setup__template_headers_download <- downloadHandler(
   filename = function() {

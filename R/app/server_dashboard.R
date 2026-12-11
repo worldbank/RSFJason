@@ -53,7 +53,8 @@ SERVER_DASHBOARD_RUN_OPTIONS_INIT <- list(rsf_pfcbl_ids=numeric(0),
                                           flags_display = c("active"),
                                           
                                           name_filter=c(),
-                                          status_filter="",
+                                          status_filter="", #deprecated as redundant with indicators filter (albeit more complex to select)
+                                          indicators_filter=c(),
                                           check_audit=FALSE,
                                           fx_currency="LCU", #FX can not be allowed if FUTURE dates are selected
                                           fx_force_global=TRUE,
@@ -64,6 +65,68 @@ SERVER_DASHBOARD_RUN_OPTIONS_INIT <- list(rsf_pfcbl_ids=numeric(0),
                                           download_flags=TRUE)
 
 SERVER_DASHBOARD_RUN_OPTIONS <- reactiveValues()
+
+SERVER_DASHBOARD_LOOKUP_RESULTS <- eventReactive(c(SERVER_DASHBOARD_INDICATORS(),
+                                                   input$server_dashboard__reporting_column_priority_lookup_search), {
+                                                     
+   keywords <- input$server_dashboard__reporting_column_priority_lookup_search      
+   
+   ind <- RSF_INDICATORS()[,
+                           .(indicator_id,
+                             indicator_name,
+                             definition,
+                             labels)]
+   
+   ind <- rbindlist(list(ind[,unlist(labels,recursive=F),by=.(indicator_id)][label_key != "SYS",.(indicator_id,keywords=label_normalized)],
+                         ind[,.(indicator_id,keywords=indicator_name)],
+                         ind[,.(indicator_id,keywords=definition)],
+                         SERVER_DASHBOARD_INDICATORS()[indicator_id <=0,.(indicator_id,keywords=indicator_name)]))
+   
+   keywords <- trimws(unlist(strsplit(keywords,split="[^[:alnum:]]")))
+   
+   matches <- NA
+   if (isTruthy(keywords) && any(nchar(keywords) > 0)) {
+     
+     matches <- sapply(keywords,
+                       function(x,indicators) {
+                         indicators[grepl(pattern=x,
+                                          keywords,
+                                          ignore.case = T),
+                                    indicator_id]
+                       },
+                       indicators=ind)
+     
+     if (length(keywords) > 1) {
+       matches <- Reduce(intersect,matches)
+     }
+     
+     
+   } else {
+     matches <- unique(ind$indicator_id)
+   }
+   
+   ind <- SERVER_DASHBOARD_INDICATORS()[indicator_id %in% matches,
+                                        .(indicator_id,
+                                          indicator_name)]
+   
+   setorder(ind,
+            indicator_name)
+   
+   ind[,
+       Add:=indicator_id %in% input$server_dashboard__reporting_column_priority]
+   
+   ind[,
+       Add:=paste0("<input type='checkbox' value=",indicator_id," onmousedown='event.stopPropagation();' ",
+                   ifelse(Add==TRUE, #"NEW" flags are those who've never had a comment will be auto-selected, else not.
+                          "checked=true ",
+                          ""),
+                   "onclick='Shiny.setInputValue(\"server_dashboard__reporting_column_priority_lookup_add\",",indicator_id,",{priority:\"event\"})' />")]
+   ind[,
+       `:=`(indicator_id=NULL)]
+   
+   return (ind[,.(INDICATOR=indicator_name,Add)])
+   
+  })
 
 SERVER_DASHBOARD_DOWNLOAD_FILENAME <- eventReactive(list(SERVER_DASHBOARD_RUN_OPTIONS$rsf_pfcbl_ids,
                                                          SERVER_DASHBOARD_RUN_ASOF_DATES()), { 
@@ -116,14 +179,17 @@ SERVER_DASHBOARD_FACILITIES_LIST <- eventReactive(SELECTED_PROGRAM_FACILITIES_AN
     
     return (USER_PROGRAMS()[rsf_pfcbl_id != 0])
     
-  } else {
+  } else if (!empty(SELECTED_PROGRAM_FACILITIES_AND_PROGRAM_LIST())) {
     
     return (SELECTED_PROGRAM_FACILITIES_AND_PROGRAM_LIST()[order(is.na(rsf_facility_id),facility_name)]) #programs last in dashboard dropdown
+  } else {
+    return (NULL)
   }
   
 },ignoreNULL = FALSE)
 
-
+#Which indicator names are avilable in the selection list
+#Includes special indicators in the form of a selected report as a pseudo indicator (ie, click on a report, that the report name is selectable to save space)
 SERVER_DASHBOARD_INDICATORS <- eventReactive(list(SERVER_DASHBOARD_REPORT_SELECTED(),
                                                   RSF_INDICATORS()), { 
                                                  
@@ -329,6 +395,28 @@ SERVER_DASHBOARD_SELECTED_INDICATORS <- eventReactive(SERVER_DASHBOARD_RUN_OPTIO
   
 })
 
+SERVER_DASHBOARD_FILTER_INDICATORS <- eventReactive(list(SERVER_DASHBOARD_RUN_OPTIONS$indicators_filter,
+                                                         RSF_INDICATORS()), {
+  ifilter <- input$server_dashboard__indicators_filter
+  
+  if (!isTruthy(ifilter)) return (data.table(indicator_id=numeric(0),indicator_name=character(0),filter_value=logical(0)))
+  
+  fdt <- data.table(indicator_name_value=ifilter)
+  fdt[,c("indicator_name","filter_value"):=tstrsplit(indicator_name_value,":")]
+  fdt[,filter_value:=suppressWarnings(as.logical(filter_value))]
+  fdt[is.na(filter_value),
+      filter_value:=FALSE]
+  
+  fdt <- unique(fdt)
+  fdt[RSF_INDICATORS(),
+      indicator_id:=i.indicator_id,
+      on=.(indicator_name)]
+  
+  fdt <- fdt[!is.na(indicator_id),
+             .(indicator_name_value,indicator_id,indicator_name,filter_value)]
+  return (fdt)
+})
+
 SERVER_DASHBOARD_VALID_ASOF_DATES <- eventReactive(SERVER_DASHBOARD_RUN_OPTIONS$rsf_pfcbl_ids, {
 
   #program_id <- SELECTED_PROGRAM_ID()
@@ -392,7 +480,6 @@ SERVER_DASHBOARD_VALID_ASOF_DATES <- eventReactive(SERVER_DASHBOARD_RUN_OPTIONS$
 },
 ignoreNULL = FALSE)
 
-
 SERVER_DASHBOARD_RUN_ASOF_DATES <- eventReactive(list(SERVER_DASHBOARD_VALID_ASOF_DATES(),
                                                       SERVER_DASHBOARD_RUN_OPTIONS$asof_dates), {
    
@@ -430,7 +517,6 @@ SERVER_DASHBOARD_DATA_RUN <- eventReactive(SERVER_DASHBOARD_REFRESH(), {
   }
   
 }) %>% debounce(500)
-
 
 observeEvent(SERVER_DASHBOARD_DO_AUTORUN(), {
 
@@ -631,19 +717,46 @@ observeEvent(SERVER_DASHBOARD_DATA_RUN(), {
   }
   
   setorder(selected_indicators,
+           sort,
            indicator_name)
   
   
   SERVER_DASHBOARD_CURRENT_INDICATORS(selected_indicators)
 
   rsf_data <- NULL  
+  query_selected_asof_dates <- as.character(selected_asof_dates)
+  processed_selected_asof_dates <- c()
+  
+  withProgress(session=session,
+               message="Ensuring calculated data...", {
+    DBPOOL %>% rsf_program_ensure_reporting_calculations(rsf_pf_ids=selected_pf_ids, 
+                                                         indicator_ids=selected_indicators$indicator_id,
+                                                         reporting_current_date=max(selected_asof_dates),
+                                                         auto_subscribe=TRUE,
+                                                         status_message=function(...,class=NULL) {
+                                                           incProgress(amount=0,
+                                                                       message=paste0(...))
+                                                         })
+                                                       
+  })
+                 
   withProgress(session=session,
                message="Loading data...", {
-                 for (asof in selected_asof_dates) {
-                   incProgress(amount=(1/length(selected_asof_dates)),
+                 
+                 while (length(query_selected_asof_dates)) {
+                   
+                   
+                   asof <- query_selected_asof_dates[[1]]
+                   query_selected_asof_dates <- query_selected_asof_dates[-1]
+                   
+                   if (!length(asof) || is.na(asof)) next;
+
+                   incProgress(amount=(1/(length(c(query_selected_asof_dates,processed_selected_asof_dates))+1)),
                                message=paste0("Loading ",asof," data..."))
                    
-                   if (is.na(asof)) next;
+                   processed_selected_asof_dates <- c(processed_selected_asof_dates,
+                                                      asof)
+                   
                    rd <- DBPOOL %>% db_data_get_current(for_program_id=SELECTED_PROGRAM_ID(), #to ensure we don't get different program/collections 
                                                         rsf_pf_ids=selected_pf_ids,
                                                         indicator_ids=selected_indicators$indicator_id,
@@ -659,9 +772,42 @@ observeEvent(SERVER_DASHBOARD_DATA_RUN(), {
                    rsf_data <- rbindlist(list(rsf_data,
                                               rd))
                    
-                   incProgress(amount=(1/length(selected_asof_dates)))
+                   if (isTRUE(SERVER_DASHBOARD_EDIT_STATUS())) {
+                     #browser()
+                     new_asof_dates <- setdiff(unique(as.character(rd$data_asof_date)),
+                                               c(processed_selected_asof_dates,
+                                                 query_selected_asof_dates))
+
+                     if (length(new_asof_dates)) {
+                       query_selected_asof_dates <- c(query_selected_asof_dates,
+                                                      new_asof_dates)
+                     }
+                   }
                  }
-               })
+               }) 
+                 # for (asof in selected_asof_dates) {
+                 #   incProgress(amount=(1/length(selected_asof_dates)),
+                 #               message=paste0("Loading ",asof," data..."))
+                 #   
+                 #   if (is.na(asof)) next;
+                 #   rd <- DBPOOL %>% db_data_get_current(for_program_id=SELECTED_PROGRAM_ID(), #to ensure we don't get different program/collections 
+                 #                                        rsf_pf_ids=selected_pf_ids,
+                 #                                        indicator_ids=selected_indicators$indicator_id,
+                 #                                        reporting_current_date=ymd(asof),
+                 #                                        fx_currency=fx_currency,
+                 #                                        include.sys_name=TRUE,
+                 #                                        include.flags=flags_display,
+                 #                                        #filter.status=include.status,
+                 #                                        fx_force_global=fx_force_global,
+                 #                                        fx_reported_date=fx_reported_date,
+                 #                                        fx_concatenate_LCU=fx_concatenate_LCU,
+                 #                                        CALCULATIONS_ENVIRONMENT = CALCULATIONS_ENVIRONMENT)
+                 #   rsf_data <- rbindlist(list(rsf_data,
+                 #                              rd))
+                 #   
+                 #   incProgress(amount=(1/length(selected_asof_dates)))
+                 # }
+
   
   if (empty(rsf_data)) {
     if (!empty(SERVER_DASHBOARD_CURRENT_QUERY())) { SERVER_DASHBOARD_CURRENT_QUERY(data.table()) }
@@ -774,6 +920,10 @@ observeEvent(SERVER_DASHBOARD_DATA_RUN(), {
                  intersect(names(rsf_data),
                            setdiff(SERVER_DASHBOARD_OPTIONS_SYSCOLS,
                                    sys_cols)))
+  
+  # if (any("data_asof_date"==omit_cols,na.rm=T)) {
+  #   omit_cols <- omit_cols[-which(omit_cols=="data_asof_date")]
+  # }
   
   keep_cols <- names(rsf_data)[!(names(rsf_data) %in% omit_cols)]
   
@@ -935,7 +1085,7 @@ observeEvent(SERVER_DASHBOARD_DATA_RUN(), {
            old="sys_name",
            new="SYSNAME")
   
-  
+
   if (identical(SERVER_DASHBOARD_RUN_OPTIONS$format_raw,TRUE)) {
     
     #rsf_data[,flags:=NULL] #it's a list object and won't render into Excel.
@@ -1039,21 +1189,22 @@ observeEvent(SERVER_DASHBOARD_DATA_RUN(), {
 
 #Applies filters: subsets
 SERVER_DASHBOARD_DATA_DISPLAY_UPDATE <- eventReactive(list(SERVER_DASHBOARD_CURRENT_QUERY(),
-                                                        SERVER_DASHBOARD_RUN_OPTIONS$name_filter,
-                                                        SERVER_DASHBOARD_RUN_OPTIONS$format_pivot,
-                                                        SERVER_DASHBOARD_RUN_OPTIONS$check_audit,
-                                                        SERVER_DASHBOARD_RUN_OPTIONS$flags_filter,
-                                                        SERVER_DASHBOARD_RUN_OPTIONS$status_filter,
-                                                        SERVER_DASHBOARD_RUN_OPTIONS$format_pivot_category), {
+                                                           SERVER_DASHBOARD_RUN_OPTIONS$name_filter,
+                                                           SERVER_DASHBOARD_RUN_OPTIONS$format_pivot,
+                                                           SERVER_DASHBOARD_RUN_OPTIONS$check_audit,
+                                                           SERVER_DASHBOARD_RUN_OPTIONS$flags_filter,
+                                                           #SERVER_DASHBOARD_RUN_OPTIONS$status_filter,
+                                                           SERVER_DASHBOARD_RUN_OPTIONS$indicators_filter,
+                                                           SERVER_DASHBOARD_RUN_OPTIONS$format_pivot_category), {
 
                                                           t1<-Sys.time()
   display_data <- list(current_query=SERVER_DASHBOARD_CURRENT_QUERY(),
-               name_filter=SERVER_DASHBOARD_RUN_OPTIONS$name_filter,
-               format_pivot=SERVER_DASHBOARD_RUN_OPTIONS$format_pivot,
-               check_audit=SERVER_DASHBOARD_RUN_OPTIONS$check_audit,
-               flags_filter=SERVER_DASHBOARD_RUN_OPTIONS$flags_filter,
-               status_filter=SERVER_DASHBOARD_RUN_OPTIONS$status_filter,
-               format_pivot_category=SERVER_DASHBOARD_RUN_OPTIONS$format_pivot_category)
+                       name_filter=SERVER_DASHBOARD_RUN_OPTIONS$name_filter,
+                       format_pivot=SERVER_DASHBOARD_RUN_OPTIONS$format_pivot,
+                       check_audit=SERVER_DASHBOARD_RUN_OPTIONS$check_audit,
+                       flags_filter=SERVER_DASHBOARD_RUN_OPTIONS$flags_filter,
+                       status_filter=SERVER_DASHBOARD_RUN_OPTIONS$status_filter,
+                       format_pivot_category=SERVER_DASHBOARD_RUN_OPTIONS$format_pivot_category)
   
   print(paste0("SERVER_DASHBOARD_DATA_DISPLAY_UPDATE:eventReactive ",round(as.numeric(Sys.time()-t1,units="secs"),1)," seconds"))
   
@@ -1080,7 +1231,7 @@ SERVER_DASHBOARD_DATA_DISPLAY <- eventReactive(SERVER_DASHBOARD_DATA_DISPLAY_UPD
  #if (identical(SERVER_DASHBOARD_RUN_OPTIONS$format_raw,TRUE)) return(dcq)
  
  ##dd <<- as.data.table(SERVER_DASHBOARD_DATA())
- ##dcq <<- as.data.frame(dcq)
+ ##dd <<- as.data.frame(dfilters$current_query)
  ##dashboard_data <- as.data.table(dcq)
  
  ##dfilters <<- dfilters
@@ -1140,12 +1291,24 @@ SERVER_DASHBOARD_DATA_DISPLAY <- eventReactive(SERVER_DASHBOARD_DATA_DISPLAY_UPD
  }
  
  #reporting filter
-
- rfilter <- na.omit(as.logical(SERVER_DASHBOARD_RUN_OPTIONS$status_filter))
- if (length(rfilter) && any(names(dashboard_data)=="REPORTING_status",na.rm=T)) {
-   dashboard_data <- dashboard_data[(REPORTING_status=="ACTIVE" & any(rfilter==TRUE)) |
-                                    (REPORTING_status=="INACTIVE" & any(rfilter==FALSE)) ]
+ ifilters <- SERVER_DASHBOARD_FILTER_INDICATORS()
+ if (!empty(ifilters)) {
+   ifilter_cols <- unique(ifilters$indicator_name)
+   ifilter <- lapply(ifilter_cols,
+                     function(coln) {
+                       col <- as.logical(dashboard_data[[paste0(coln,".value")]])
+                       col[is.na(col)] <- FALSE
+                       col %in% ifilters[indicator_name==coln,filter_value] #in case user selects both true and false
+                    })
+   ifilter <- which(Reduce(`&`,ifilter))
+   dashboard_data <- dashboard_data[ifilter]
  }
+ 
+ # rfilter <- na.omit(as.logical(SERVER_DASHBOARD_RUN_OPTIONS$status_filter))
+ # if (length(rfilter) && any(names(dashboard_data)=="REPORTING_status",na.rm=T)) {
+ #   dashboard_data <- dashboard_data[(REPORTING_status=="ACTIVE" & any(rfilter==TRUE)) |
+ #                                    (REPORTING_status=="INACTIVE" & any(rfilter==FALSE)) ]
+ # }
 
  #dd <- dfilters$current_query
  #dashboard_data <- as.data.table(as.data.frame(dd))
@@ -1324,6 +1487,8 @@ SERVER_DASHBOARD_DATA_DISPLAY <- eventReactive(SERVER_DASHBOARD_DATA_DISPLAY_UPD
      }
    }
  
+ 
+ 
  } else {
    display_cols <- grep("^[A-Z]",names(dashboard_data),value=T)
    display_cols <- c(display_cols,
@@ -1350,7 +1515,7 @@ SERVER_DASHBOARD_DATA_DISPLAY <- eventReactive(SERVER_DASHBOARD_DATA_DISPLAY_UPD
  
  if (!empty(dashboard_data[,.(n=.N),by=.(SYSID,REPORTING_asof_date,INDICATOR,PARAMETER)][n>1])) stop("Duplicated values")
  
- #browser()
+
  #dd <<- as.data.frame(dashboard_data)
  #dashboard_data <- as.data.table(dd);dashboard_data[,SYSCATEGORY:=NULL];pivot <- "DATA"
  {
@@ -1391,9 +1556,6 @@ SERVER_DASHBOARD_DATA_DISPLAY <- eventReactive(SERVER_DASHBOARD_DATA_DISPLAY_UPD
    if (pivot=="DATA") {
      if (any(names(dashboard_data)=="PIVOTCAT",na.rm=T)) dashboard_data[,PIVOTCAT:=NULL] #Nothing to pivot as pivot by indicator name is default
      cast_var <- "INDICATOR"
-     
-   
-   
    
    } else if (pivot=="NAME") {
 
@@ -1406,10 +1568,6 @@ SERVER_DASHBOARD_DATA_DISPLAY <- eventReactive(SERVER_DASHBOARD_DATA_DISPLAY_UPD
        cast_var <- "SYSNAME"
        omitcols <- grep("^SYSID$|^RSFNAME$",names(dashboard_data),value=T)
      }
-
-   
-   
-   
    
    } else if (pivot=="DATE") {
      
@@ -1484,20 +1642,21 @@ SERVER_DASHBOARD_DATA_DISPLAY <- eventReactive(SERVER_DASHBOARD_DATA_DISPLAY_UPD
    
  }
  
- for (id_col in id_vars) {
-   
-   if (id_col %in% c("INDICATOR","PARAMETER")) {
-     next; #don't set the parameter itself to NA!
-     
-   } else if (id_col %in% SERVER_DASHBOARD_SELECTED_INDICATORS()$indicator_name) {
-     next; #don't set a pivot data column to NA!  
-     
-   } else {
-     dashboard_data[PARAMETER %in% c("id","updated","flags","checks"),
-                    (id_col):=NA]
-     
-   }
- }
+ #2026-11-17 ... why was this code setting ID cols to NA? ... Clearly intentional and yet what purpose!?
+ # for (id_col in id_vars) {
+ #   
+ #   if (id_col %in% c("INDICATOR","PARAMETER")) {
+ #     next; #don't set the parameter itself to NA!
+ #     
+ #   } else if (id_col %in% SERVER_DASHBOARD_SELECTED_INDICATORS()$indicator_name) {
+ #     next; #don't set a pivot data column to NA!  
+ #     
+ #   } else {
+ #     dashboard_data[PARAMETER %in% c("id","updated","flags","checks"),
+ #                    (id_col):=NA]
+ #     
+ #   }
+ # }
 
  #nobody case if stuff changd or not
  # if (any(eufilter %in% c("ECOLS","EROWS","UCOLS","UROWS"))) {
@@ -1588,6 +1747,7 @@ SERVER_DASHBOARD_DATA_DISPLAY <- eventReactive(SERVER_DASHBOARD_DATA_DISPLAY_UPD
  
  #Pivot format may affect if indicator names are in columns or rows or both
  #because @LCU etc will distort the names
+ #browser()
  sorted_indicators <- lapply(paste0("^",SERVER_DASHBOARD_CURRENT_INDICATORS()$indicator_name),
                              grep,
                              x=names(dashboard_data),
@@ -1624,6 +1784,72 @@ SERVER_DASHBOARD_DATA_DISPLAY <- eventReactive(SERVER_DASHBOARD_DATA_DISPLAY_UPD
    dashboard_data[,sort:=NULL]
  }
  
+ sorted_rows <- c()
+ sorted_order <- c()
+ if (any(names(dashboard_data)=="SYSNAME")) { 
+   
+   dashboard_data[,
+                  PFNAME:=sapply(strsplit(dashboard_data$SYSNAME,">",fixed=T),FUN = function(x) { paste0(x[[1]],x[[2]])})]
+   sorted_rows <- c(sorted_rows,"PFNAME"); 
+   sorted_order <- c(sorted_order,1)
+  }
+ 
+ if (any(names(dashboard_data)=="RSFNAME")) { 
+   sorted_rows <- c(sorted_rows,"RSFNAME"); 
+   sorted_order <- c(sorted_order,1) 
+ }
+ if (any(names(dashboard_data)=="REPORTING_asof_date")) { 
+   sorted_rows <- c(sorted_rows,"REPORTING_asof_date"); 
+   sorted_order <- c(sorted_order,-1) 
+ }
+ if (any(names(dashboard_data)=="PARAMETER")) { 
+   sorted_rows <- c(sorted_rows,"PARAMETER"); 
+   sorted_order <- c(sorted_order,1) 
+ }
+ 
+ if (length(sorted_rows)) {
+   setorderv(dashboard_data,
+             cols=sorted_rows,
+             order=sorted_order)
+ }
+ 
+ 
+ if (any(names(dashboard_data)=="PFNAME")) {
+   dashboard_data[,PFNAME:=NULL]
+ }
+ #dashboard_data[,REPORTING_group_rank:=as.numeric(NA)]
+
+ if (all(c("SYSID","REPORTING_asof_date","PARAMETER") %in% names(dashboard_data))) {
+   
+   iddates <- unique(dashboard_data[,.(SYSID,REPORTING_asof_date)])
+   iddates[,
+           `:=`(n=1:.N,
+                primary=(2-(.GRP%%2))), #2 or 1
+           by=.(SYSID)]
+   
+   iddates[,secondary:=(.GRP%%2), #1 or 0
+           by=.(SYSID,REPORTING_asof_date)]
+   
+   iddates[,REPORTING_group_rank:=fcase(n==1 & primary==1,               1, 
+                                        n >1 & primary==1 & secondary==1,3,
+                                        n >1 & primary==1 & secondary==0,5,
+                                        
+                                        n==1 & primary==2,               2,
+                                        n >1 & primary==2 & secondary==1,4,
+                                        n >1 & primary==2 & secondary==0,6,
+                                        default=0)]
+   
+   dashboard_data[iddates,
+                  REPORTING_group_rank:=i.REPORTING_group_rank,
+                  on=.(SYSID,REPORTING_asof_date)]
+   iddates <- NULL
+   
+ 
+ } else if (all(c("SYSID","PARAMETER") %in% names(dashboard_data))) {
+   dashboard_data[,REPORTING_group_rank:=2-(.GRP%%2), #
+                  by=.(SYSID)]
+ }
+ 
  return (dashboard_data)
 })
 
@@ -1634,6 +1860,8 @@ observeEvent(LOGGEDIN(), {
   
 },once=TRUE,ignoreInit = FALSE)
 
+#A facility/program has been selected or changed
+#If we don't already have that ID within run options, then include it in run options and prompt refresh.
 observeEvent(input$server_dashboard__reporting_facility, {
   
   do_refresh <- FALSE
@@ -1673,7 +1901,21 @@ observeEvent(input$server_dashboard__reporting_column_priority, {
     if (!identical(SERVER_DASHBOARD_RUN_OPTIONS$indicator_names,selected_indicators$indicator_name)) {
       
       SERVER_DASHBOARD_RUN_OPTIONS$indicator_names <- selected_indicators$indicator_name
-      #si <- SERVER_DASHBOARD_SELECTED_INDICATORS()
+      
+    }
+  }
+  
+  if (!empty(SERVER_DASHBOARD_FILTER_INDICATORS())) {
+    deselected <- setdiff(SERVER_DASHBOARD_FILTER_INDICATORS()$indicator_name,
+                          SERVER_DASHBOARD_RUN_OPTIONS$indicator_names)
+    if (length(deselected)) {
+      selected <- SERVER_DASHBOARD_FILTER_INDICATORS()[indicator_name %in% SERVER_DASHBOARD_RUN_OPTIONS$indicator_names,
+                                                       indicator_name_value]
+      if (!isTruthy(selected)) selected <- ""
+      
+      updatePickerInput(session=session,
+                        inputId="server_dashboard__indicators_filter",
+                        selected=selected)
     }
   }
 },ignoreNULL = FALSE)
@@ -1764,6 +2006,7 @@ observeEvent(input$server_dashboard__view_currency, {
     SERVER_DASHBOARD_RUN_OPTIONS$fx_currency <- selected_currency
     updateSelectizeInput(session=session,
                          inputId="server_dashboard__view_currency",
+                         selected=selected_currency,
                          options=list(placeholder=selected_currency))
     
     # if (!isTruthy(SERVER_DASHBOARD_RUN_OPTIONS$fx_currency)) 
@@ -1796,12 +2039,12 @@ observeEvent(input$server_dashboard__flags_filter, {
   
 },ignoreNULL = FALSE)
 
-observeEvent(input$server_dashboard__status_filter, {
-  
-  sfilter <- as.logical(input$server_dashboard__status_filter)
-  SERVER_DASHBOARD_RUN_OPTIONS$status_filter <- sfilter
-  
-})
+# observeEvent(input$server_dashboard__status_filter, {
+#   
+#   sfilter <- as.logical(input$server_dashboard__status_filter)
+#   SERVER_DASHBOARD_RUN_OPTIONS$status_filter <- sfilter
+#   
+# })
 
 observeEvent(input$server_dashboard__name_filter, {
   
@@ -1815,15 +2058,93 @@ observeEvent(input$server_dashboard__name_filter, {
   # }
 },ignoreInit=FALSE,ignoreNULL = FALSE)
 
+observeEvent(input$server_dashboard__indicators_filter, { 
+
+  if (setequal(input$server_dashboard__indicators_filter,SERVER_DASHBOARD_RUN_OPTIONS$indicators_filter)) return (NULL)
+  SERVER_DASHBOARD_RUN_OPTIONS$indicators_filter <- unique(input$server_dashboard__indicators_filter) 
+ 
+},ignoreInit=FALSE,ignoreNULL=FALSE)
+
 observeEvent(SERVER_DASHBOARD_SELECTED_INDICATORS(), {
   
   SERVER_DASHBOARD_REFRESH(SERVER_DASHBOARD_REFRESH()+1) 
 })
 
+#responds to SERVER_DASHBOARD_RUN_OPTIONS$indicators_filter
+observeEvent(SERVER_DASHBOARD_FILTER_INDICATORS(), {
+  
 
+
+  #if we request a filter indicator and its not already a selected column, then select it
+  # missings <- setdiff(unique(SERVER_DASHBOARD_FILTER_INDICATORS()$indicator_id),
+  #                     as.numeric(input$server_dashboard__reporting_column_priority))
+  # if (length(missings)) {
+  #   updateSelectizeInput(session=session,
+  #                        inputId="server_dashboard__reporting_column_priority",
+  #                        selected=unique(c(missings,
+  #                                          as.numeric(input$server_dashboard__reporting_column_priority))))
+  #   
+  #   SERVER_DASHBOARD_DO_AUTORUN(TRUE) #If we just added a column that didn't exist before, filter will return an empty dataset, so we must re-run for it to have data to filter.
+  #   
+  # }
+  
+  missings <- setdiff(unique(SERVER_DASHBOARD_FILTER_INDICATORS()$indicator_name),
+                      SERVER_DASHBOARD_RUN_OPTIONS$indicator_names)
+
+  if (length(missings)) {
+
+    SERVER_DASHBOARD_RUN_OPTIONS$indicator_names <- c(missings,SERVER_DASHBOARD_RUN_OPTIONS$indicator_names)
+    
+    SERVER_DASHBOARD_DO_AUTORUN(TRUE) #If we just added a column that didn't exist before, filter will return an empty dataset, so we must re-run for it to have data to filter.
+    
+  }
+  
+  #If we auto-loaded the run options for this filter, make sure its selected in the UI.
+  if (!setequal(input$server_dashboard__indicators_filter,SERVER_DASHBOARD_RUN_OPTIONS$indicators_filter) &&
+      !is.null(input$server_dashboard__indicators_filter)) {
+    updatePickerInput(session=session,
+                      inputId="server_dashboard__indicators_filter",
+                      selected=SERVER_DASHBOARD_RUN_OPTIONS$indicators_filter)
+  } 
+
+})
+
+#setup INDICATORS FILTER (same for all facilities, whether subscribed or not -- some may have defaults and where not, NA is FALSE)
+observeEvent(RSF_INDICATORS(), {
+  
+  req(RSF_INDICATORS())
+  
+  indicators <- RSF_INDICATORS()[data_type=="logical",
+                                 .(indicator_id,
+                                   indicator_name,
+                                   classification,
+                                   indicator_pfcbl_rank)]
+  
+  indicators <- indicators[classification %in% c("reporting","metrics") |
+                           grepl("flag",indicator_name,ignore.case=T)]
+  
+  indicators <- indicators[!(grepl("assertion",indicator_name,ignore.case=T) |
+                             grepl("DELETE",indicator_name,ignore.case=T))]
+  
+  indicators <- indicators[order(-indicator_pfcbl_rank,
+                                 -as.numeric(grepl("flag",indicators$indicator_name,ignore.case=T)),
+                                 indicator_name)]
+  
+  selected <- SERVER_DASHBOARD_RUN_OPTIONS$indicators_filter
+  if (!isTruthy(selected)) selected <- ""
+
+  choices <- as.character(sapply(indicators$indicator_name,
+                                 function(x) paste0(x,":",c(TRUE,FALSE))))
+  
+  updatePickerInput(session=session,
+                       inputId="server_dashboard__indicators_filter",
+                       selected=selected,
+                       choices=choices)
+  
+})
 
 observeEvent(list(SERVER_DASHBOARD_INDICATORS(),
-               SERVER_DASHBOARD_RUN_OPTIONS$indicator_names), {
+                  SERVER_DASHBOARD_RUN_OPTIONS$indicator_names), {
 
   dash_indicators <- SERVER_DASHBOARD_INDICATORS()
   if (empty(SERVER_DASHBOARD_INDICATORS())) return (NULL)
@@ -1948,13 +2269,7 @@ observeEvent(SERVER_DASHBOARD_CURRENT_QUERY(), {
     
     
     selected_names <- ""
-    # if (!isTruthy(input$server_dashboard__name_filter) ||
-    #     !isTruthy(SERVER_DASHBOARD_RUN_OPTIONS$name_filter)) {
-    #   selected_names <- ""
-    #   
-    # } else 
-    #   
-      
+
     if (all(SERVER_DASHBOARD_RUN_OPTIONS$name_filter %in% name_tree$pfcbl_name)) {
       selected_names <- name_tree[pfcbl_name %in% SERVER_DASHBOARD_RUN_OPTIONS$name_filter,pfcbl_name]
       
@@ -2017,7 +2332,6 @@ observeEvent(input$server_dashboard__browser_cell_clicked, {
   }
   
 }, ignoreInit = TRUE)
-
 observeEvent(input$server_dashboard__reporting_column_priority_lookup_add, {
   add_id <- as.numeric(input$server_dashboard__reporting_column_priority_lookup_add)
   query_ids <- NULL
@@ -2034,12 +2348,24 @@ observeEvent(input$server_dashboard__reporting_column_priority_lookup_add, {
 })
 
 SERVER_DASHBOARD_RENDER_DISPLAY <- function(display_data=SERVER_DASHBOARD_DATA_DISPLAY(),
-                                            view="html") {
+                                            view="html",
+                                            drop.cols=c()) {
   
   if (empty(SERVER_DASHBOARD_DATA_DISPLAY())) return (NULL)
   if (!view %in% c("html","text","value","id","checks")) stop("View must be: html, text, value, id")
+
   dashboard_data <- display_data[PARAMETER==view]
   dashboard_data[,PARAMETER:=NULL]
+  
+  drop.cols <- intersect(drop.cols,names(dashboard_data))
+  if (length(drop.cols)) {
+    for (col in drop.cols) {
+      set(dashboard_data,
+          i=NULL,
+          j=col,
+          value=NULL)
+    }
+  }
   return(dashboard_data)
 }
 
@@ -2083,16 +2409,9 @@ output$server_dashboard__browser <- DT::renderDataTable({
   dashboard_data <- SERVER_DASHBOARD_RENDER_DISPLAY(view=fcase(emode==TRUE,"text",
                                                                emode==FALSE,"html"),
                                                     display_data=SERVER_DASHBOARD_DATA_DISPLAY())
-  # data_view <- NULL
-  # if (emode==TRUE) data_view <- "edit"
-  # else data_view <- DASH_DATA_OPTIONS$display_timeline_format #REACTIVE
-  # 
-  # 
-  # display_data <- DASH_DATA_RENDER_DISPLAY(display_cell=data_view)
-
-
- 
   
+ 
+  #browser()
   if (emode == TRUE) {
     
     reportingCols <- as.numeric(which(is.na(sapply(names(dashboard_data),
@@ -2122,17 +2441,32 @@ output$server_dashboard__browser <- DT::renderDataTable({
     # }
   }
 
-  row_colors <- c(paste0("rgba(",DASH_DISPLAY_BLUE_C,")"),    #1 1
-                  paste0("rgba(",DASH_DISPLAY_BLUE_C,")"),    #3 2
-                  paste0("rgba(",DASH_DISPLAY_YELLOW_C,")"),  #2 1
-                  paste0("rgba(",DASH_DISPLAY_YELLOW_C,")"))  #4 2
-
-  #means it has history, so add history colors
-  # if (any(display_data$reporting_history==TRUE)) {
-  #   row_colors <- c(paste0("rgba(",DASH_DISPLAY_BLUE_CH,")"),   #1 1
-  #                   paste0("rgba(",DASH_DISPLAY_BLUE_HH,")"),   #3 3
-  #                   paste0("rgba(",DASH_DISPLAY_YELLOW_CH,")"), #2 2
-  #                   paste0("rgba(",DASH_DISPLAY_YELLOW_HH,")")) #4 4
+  # row_colors <- c(paste0("rgba(",DASH_DISPLAY_BLUE_C,")"),    #1 1
+  #                 paste0("rgba(",DASH_DISPLAY_BLUE_C,")"),    #3 2
+  #                 paste0("rgba(",DASH_DISPLAY_YELLOW_C,")"),  #2 1
+  #                 paste0("rgba(",DASH_DISPLAY_YELLOW_C,")"))  #4 2
+  row_colors <- c(paste0("rgba(",DASH_DISPLAY_BLUE_CH,")"),    #3
+                  paste0("rgba(",DASH_DISPLAY_YELLOW_CH,")"),  #4
+                  
+                  paste0("rgba(",DASH_DISPLAY_BLUE_C,")"),     #1
+                  paste0("rgba(",DASH_DISPLAY_YELLOW_C,")"),   #2
+                  
+                  paste0("rgba(",DASH_DISPLAY_BLUE_HH,")"),    #5
+                  paste0("rgba(",DASH_DISPLAY_YELLOW_HH,")"))  #6
+  # 
+  # if (any(names(dashboard_data) %in% "REPORTING_group_rank")) {
+  # 
+  #   if (any(dashboard_data$REPORTING_group_rank %in% c(3,4))) {
+  #     row_colors <- c(paste0("rgba(",DASH_DISPLAY_BLUE_C,")"),     #1
+  #                     paste0("rgba(",DASH_DISPLAY_YELLOW_C,")"),   #2
+  #                     
+  #                     paste0("rgba(",DASH_DISPLAY_BLUE_CH,")"),    #3
+  #                     paste0("rgba(",DASH_DISPLAY_YELLOW_CH,")"),  #4
+  #                     
+  #                     paste0("rgba(",DASH_DISPLAY_BLUE_HH,")"),    #5
+  #                     paste0("rgba(",DASH_DISPLAY_YELLOW_HH,")"))  #6
+  #     
+  #   }    
   # }
 
   syscols.hide <- names(SERVER_DASHBOARD_OPTIONS_SYSCOLS[!(SERVER_DASHBOARD_OPTIONS_SYSCOLS %in% syscols)])
@@ -2192,8 +2526,7 @@ output$server_dashboard__browser <- DT::renderDataTable({
     dd <- formatStyle(dd,
                       columns="REPORTING_group_rank",
                       target = "row",
-                      backgroundColor = styleEqual(c(1, 3,
-                                                     2, 4),
+                      backgroundColor = styleEqual(c(1,2,3,4,5,6),
                                                    row_colors))
   }
   
@@ -2215,68 +2548,6 @@ output$server_dashboard__browser <- DT::renderDataTable({
   return (dd)
 })
 
-SERVER_DASHBOARD_LOOKUP_RESULTS <- eventReactive(c(SERVER_DASHBOARD_INDICATORS(),
-                                                   input$server_dashboard__reporting_column_priority_lookup_search), {
-                                                     
-  keywords <- input$server_dashboard__reporting_column_priority_lookup_search      
-  
-  
-  ind <- RSF_INDICATORS()[,
-                          .(indicator_id,
-                            indicator_name,
-                            definition,
-                            labels)]
-  
-  ind <- rbindlist(list(ind[,unlist(labels,recursive=F),by=.(indicator_id)][label_key != "SYS",.(indicator_id,keywords=label_normalized)],
-                        ind[,.(indicator_id,keywords=indicator_name)],
-                        ind[,.(indicator_id,keywords=definition)],
-                        SERVER_DASHBOARD_INDICATORS()[indicator_id <=0,.(indicator_id,keywords=indicator_name)]))
-  
-  keywords <- trimws(unlist(strsplit(keywords,split="[^[:alnum:]]")))
-  
-  matches <- NA
-  if (isTruthy(keywords) && any(nchar(keywords) > 0)) {
-    
-    matches <- sapply(keywords,
-                      function(x,indicators) {
-                        indicators[grepl(pattern=x,
-                                         keywords,
-                                         ignore.case = T),
-                                   indicator_id]
-                      },
-                      indicators=ind)
-    
-    if (length(keywords) > 1) {
-      matches <- Reduce(intersect,matches)
-    }
-    
-  
-  } else {
-    matches <- unique(ind$indicator_id)
-  }
-  
-  ind <- SERVER_DASHBOARD_INDICATORS()[indicator_id %in% matches,
-                                       .(indicator_id,
-                                         indicator_name)]
-  
-  setorder(ind,
-           indicator_name)
-  
-  ind[,
-      Add:=indicator_id %in% input$server_dashboard__reporting_column_priority]
-  
-  ind[,
-      Add:=paste0("<input type='checkbox' value=",indicator_id," onmousedown='event.stopPropagation();' ",
-                  ifelse(Add==TRUE, #"NEW" flags are those who've never had a comment will be auto-selected, else not.
-                         "checked=true ",
-                         ""),
-                  "onclick='Shiny.setInputValue(\"server_dashboard__reporting_column_priority_lookup_add\",",indicator_id,",{priority:\"event\"})' />")]
-  ind[,
-      `:=`(indicator_id=NULL)]
-  
-  return (ind[,.(INDICATOR=indicator_name,Add)])
-  
-})
 
 output$server_dashboard__reporting_column_priority_lookup_results <- DT::renderDataTable({
   
@@ -2308,10 +2579,10 @@ output$action_server_dashboard__download <- downloadHandler(
   },
   content=function(file) {
 
-    
     #dd_dt <<- SERVER_DASHBOARD_DATA_DISPLAY()
     export_data <- SERVER_DASHBOARD_RENDER_DISPLAY(view="value",
-                                                   display_data=SERVER_DASHBOARD_DATA_DISPLAY())
+                                                   display_data=SERVER_DASHBOARD_DATA_DISPLAY(),
+                                                   drop.cols="REPORTING_group_rank")
     if (!isTruthy(export_data)) return (NULL)
 
     export_parameters <- SERVER_DASHBOARD_REPORTS_function_CURRENT_PARAMETERS()
@@ -2327,7 +2598,8 @@ output$action_server_dashboard__download <- downloadHandler(
     
     if (opts$download_flags %in% TRUE) {
       export_data_flags <- SERVER_DASHBOARD_RENDER_DISPLAY(view="checks",
-                                                           display_data=SERVER_DASHBOARD_DATA_DISPLAY())
+                                                           display_data=SERVER_DASHBOARD_DATA_DISPLAY(),
+                                                           drop.cols="REPORTING_group_rank")
     }
     
     opts$rsf_pfcbl_ids <- NULL

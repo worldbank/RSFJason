@@ -809,342 +809,376 @@ rsf_program_perform_calculations <- function(pool,
       
     }
     
-    #Upload changes and verify validations
-    {
+  #Upload changes and verify validations
+  {
+    
+    if (perform.test==TRUE) {
+      message("Early function termination.  Returning parsed calculated data because perform.test=TRUE")
+      flags <- calculation_flags[,.(flags=paste0(
+                                      paste0(check_name,"=",check_message),
+                                      collapse=" AND ALSO ")),
+                                 by=.(rsf_pfcbl_id,
+                                      indicator_id,
+                                      reporting_asof_date)] #Don't need to retain check_data_value/unit for test flags because data should be stored in the message, too
+      current_results <- flags[current_results,
+            on=.(rsf_pfcbl_id,indicator_id,reporting_asof_date)]
       
-      if (perform.test==TRUE) {
-        message("Early function termination.  Returning parsed calculated data because perform.test=TRUE")
-        flags <- calculation_flags[,.(flags=paste0(
-                                        paste0(check_name,"=",check_message),
-                                        collapse=" AND ALSO ")),
-                                   by=.(rsf_pfcbl_id,
-                                        indicator_id,
-                                        reporting_asof_date)] #Don't need to retain check_data_value/unit for test flags because data should be stored in the message, too
-        current_results <- flags[current_results,
-              on=.(rsf_pfcbl_id,indicator_id,reporting_asof_date)]
-        
-        return (list(inputs=rsf_data_wide,
-                     results=current_results,
-                     flags=flags))
-      }
-      
-      if (any(is.na(current_results$insert_action))) {
-        stop("Failed to set insert action on current_results")
-      }
-      
-      fx_calculations <- unique(current_results[,
-                                                .(fx_data_id=as.numeric(unlist(fx_data_ids,recursive = F))),
-                                                by=.(rsf_pfcbl_id,
-                                                     indicator_id,
-                                                     reporting_asof_date)])
-      #This test is made BEFORE insert actions so that the offending calculation won't be cleared-out of the evaluations queue and easier to track down.
-      #But the fx_calculation data points are uploaded AFTER insert actions so that they can reference the current/correct data point in rsf_data_current
-      if (!empty(fx_calculations)) {
+      return (list(inputs=rsf_data_wide,
+                   results=current_results,
+                   flags=flags))
+    }
+    
+    if (any(is.na(current_results$insert_action))) {
+      stop("Failed to set insert action on current_results")
+    }
+    
+    fx_calculations <- unique(current_results[,
+                                              .(fx_data_id=as.numeric(unlist(fx_data_ids,recursive = F))),
+                                              by=.(rsf_pfcbl_id,
+                                                   indicator_id,
+                                                   reporting_asof_date)])
+    #This test is made BEFORE insert actions so that the offending calculation won't be cleared-out of the evaluations queue and easier to track down.
+    #But the fx_calculation data points are uploaded AFTER insert actions so that they can reference the current/correct data point in rsf_data_current
+    #OBSOLETE -- rely on calculator flags now.  Simply will not upload/report NA fx_data_id below.
+    # if (!empty(fx_calculations)) {
+    # 
+    #   if (anyNA(fx_calculations$fx_data_id)) {
+    #     bad_ids <- fx_calculations[is.na(fx_data_id),
+    #                                .(rsf_pfcbl_ids=paste0(na.omit(unique(rsf_pfcbl_id)[1:20]),collapse=",")),
+    #                                by=.(indicator_id)]
+    #     bad_ids[,
+    #             message:=paste0("indicator_id=",indicator_id," calculated rsf_pfcbl_ids=",rsf_pfcbl_ids)]
+    #     stop("NA fx_data_id returned, which should not happen.  This may occur when the requested FX currency unit is invalid or the entity's local currency unit is invalid (which also should not happen).\n ",
+    #          "Issue experienced for these calculations:\n ",
+    #          paste0(bad_ids$message,collapse=" \n")) 
+    #   }
+    # }
+    
+    if (any(current_results$insert_action==TRUE)) {
 
-        if (anyNA(fx_calculations$fx_data_id)) {
-          bad_ids <- fx_calculations[is.na(fx_data_id),
-                                     .(rsf_pfcbl_ids=paste0(na.omit(unique(rsf_pfcbl_id)[1:20]),collapse=",")),
-                                     by=.(indicator_id)]
-          bad_ids[,
-                  message:=paste0("indicator_id=",indicator_id," calculated rsf_pfcbl_ids=",rsf_pfcbl_ids)]
-          stop("NA fx_data_id returned, which should not happen.  This may occur when the requested FX currency unit is invalid or the entity's local currency unit is invalid (which also should not happen).\n ",
-               "Issue experienced for these calculations:\n ",
-               paste0(bad_ids$message,collapse=" \n")) 
-        }
+      status_message(class="none","Saving ",nrow(current_results)," results to database...\n")
+
+      system_upload_data <- current_results[insert_action==TRUE & 
+                                            omit_reporting==FALSE,
+                                                  .(current_data_id,
+                                                    rsf_pfcbl_id,
+                                                    indicator_id,
+                                                    reporting_asof_date,
+                                                    data_unit,
+                                                    data_value,
+                                                    flagged)]
+
+      #This should occur in BEFORE trigger on rsf.data
+      #revert currency codes to LCU before uploaded, where applicable.  This will allow correct comparisons for changes in data units in the database
+      #and keeping LCU values as "LCU" enables system to manage changes to LCU context if there's a change in currency regeime (see Ghana change from GHC to GHS in 2007)
+      lcu_calculations <- current_data[rsf_indicators[data_type=="currency" & data_unit=="LCU",
+                                                      .(calculate_indicator_id=indicator_id)],
+                                        .(rsf_pfcbl_id=calculate_rsf_pfcbl_id,
+                                          indicator_id=calculate_indicator_id,
+                                          reporting_asof_date=calculate_asof_date,
+                                          entity_local_currency_unit),
+                                        on=.(calculate_indicator_id),
+                                        nomatch=NULL][!is.na(entity_local_currency_unit) &
+                                                      entity_local_currency_unit != "LCU"]
+      
+      system_upload_data[lcu_calculations,
+                         data_unit:="LCU",
+                         on=.(rsf_pfcbl_id,
+                              indicator_id,
+                              reporting_asof_date,
+                              data_unit=entity_local_currency_unit)]
+      
+      
+      db_add_update_data_system(pool=pool,
+                                for_import_id=for_import_id,
+                                for_formula_calculation_rank=for_formula_calculation_rank,
+                                system_upload_data=system_upload_data)
+      debugtime("rsf_program_perform_calculations","db_add_update_data_system completed ",as.numeric(Sys.time()-t20,"secs"))
+      
+      
+    }
+    
+    #For all the insert/overwrite data we've calculated it *should* generate a new data_id and push the evaluation_id into non-current because that data_id isn't current (removing the old flag, effectively)
+    #Unless that old flag was re-assigned to entity_reporting for some reason and the older data_id remains valid....
+    #All new calculation flags should be the most current and only one calculator flag should exist on a data point at any given time.
+    #So delete all the calculation flags on the current dataset that's just been calculated
+    
+    #Calculator checks:
+    #sys_calculator_failed                       - Can't calculate
+    #sys_calculator_vs_reported_calculation      - Calculator disagrees with manual reporting and denied to overwrite (HAS DATA)
+    #sys_calculator_overwrote_manual_calculation - Calculator disagrees with manual reporting of same as-of date and did overwrite
+    #sys_calculator_vs_missing_calculation       - Calculator disagrees with manual reporting of different as-of date and did overwrite
+    validate_results <- current_results[,
+                                        .(flagged=any(flagged==TRUE,na.rm=T),
+                                          n=.N),
+                                        .(rsf_pfcbl_id,
+                                          indicator_id)]
+    if (any(validate_results$n != 1)) {
+      
+      stop(paste0("Calculator has multiple flaggs or validations: ",validate_results[n != 1]))
+    }
+    
+    #CALCULATION flags updates MUST come before data validation
+    #Because sys_calculator_vs_reported_calculation (HAS DATA) will trigger calculation validations as if the data HAD BEEN REPORTED using the check_created_time value
+    #in lieu of the actual reporting_time parameter.
+    #However, we must take care that the calculation will not trigger itself.
+    if (!empty(calculation_flags)) {
+      
+      #status_message(class="warning","Calculator flagged ",nrow(calculation_flags)," calculation issues...\n")
+      
+      #testing
+      #testing <- sapply(strsplit(calculation_flags$check_message,split=" -> "),function(x) { length((trimws(unlist(x))))==2 && length(unique(trimws(unlist(x))))==1 })
+      #if (any(testing)) { browser() }
+      
+      variance_results <- current_results[flagged == TRUE &
+                                            data_type %in% c("number","percent","currency","date","currency_ratio"),
+                                          .(rsf_pfcbl_id,
+                                            indicator_id,
+                                            reporting_asof_date,
+                                            data_type,
+                                            data_value,
+                                            current_data_value,
+                                            current_data_id,
+                                            fx_value)]
+      
+      variance_results[,variance_tolerance_allowed:=TRUE]
+      
+      variance_results[data_type=="date",
+                       `:=`(data_value=suppressWarnings(as.numeric(ymd(data_value))),
+                            current_data_value=suppressWarnings(as.numeric(ymd(current_data_value))))]
+      
+      #MULTIPLY BY 100 to NOW (and pass to checks_add_update)
+      variance_results[,
+                       variance:=abs(fcase(data_type=="percent",suppressWarnings(100*(as.numeric(current_data_value)-as.numeric(data_value))),  #Percentage points
+                                           data_type=="date",suppressWarnings((as.numeric(current_data_value)-as.numeric(data_value))),     #Date variance in days
+                                           data_type=="currency" & !is.na(fx_value),suppressWarnings(100*((as.numeric(current_data_value)/as.numeric(fx_value))-1)),
+                                           !data_type %in% c("date","percent"),suppressWarnings(100*((as.numeric(current_data_value)/as.numeric(data_value))-1)), #Percent
+                                           default=0)
+                       )]
+      
+      variance_results <- variance_results[!is.na(variance) &
+                                             !is.na(current_data_id)]
+      
+      variance_results[is.same_number(0,variance),
+                       variance:=0]
+      
+      #if we have divide by zero or other oddity in calculating the variance, set to 101%
+      variance_results[is.nan(variance) |
+                         is.infinite(variance),
+                       variance:=101]
+      
+      
+      variance_results[,variance_message:=fcase(data_type=="date",paste0(round(variance,0)," DAYS"),
+                                                data_type!="date",paste0(round(variance,1),"%"))]
+      
+      calculation_flags <- calculation_flags[,
+                                             .(rsf_pfcbl_id,
+                                               for_indicator_id=indicator_id,
+                                               check_formula_id,
+                                               check_asof_date=reporting_asof_date,
+                                               check_name,
+                                               check_message,
+                                               data_check_value,
+                                               data_check_unit)]
+      
+      check_names <- unique(calculation_flags$check_name)
+      
+      
+      if (!all(check_names %in% rsf_calculator_checks$check_name)) {
+        stop("Failed to lookup system check names designated as is_calculator_check=true: ",
+             paste0(check_names[!(check_names %in% rsf_calculator_checks$check_name)],
+                    collapse=" AND ALSO "))
       }
       
-      if (any(current_results$insert_action==TRUE)) {
+      calculation_flags[,
+                        variance_tolerance_allowed:=FALSE]
+      
+      calculation_flags[rsf_calculator_checks,
+                        `:=`(indicator_check_id=i.indicator_check_id,
+                             variance_tolerance_allowed=i.variance_tolerance_allowed),
+                        on=.(check_name)]
+      
+      
+      calculation_flags[,variance:=as.numeric(NA)]
+      calculation_flags[variance_results,
+                        `:=`(variance=i.variance,
+                             check_message=paste0(check_message," (",i.variance_message," variance)")),
+                        on=.(rsf_pfcbl_id,
+                             for_indicator_id=indicator_id,
+                             check_asof_date=reporting_asof_date,
+                             variance_tolerance_allowed)]
+      
+      #If this is a specific import and that import didn't report any columns related to these calculation overwrites,
+      #then flagging that it overwrote them becomes confusing regardless of the "missing calculation" caveate.
+      #sys_calculator_vs_missing_calculation is applied to values flagged out-of-time 
+      if (any(calculation_flags$check_name=="sys_calculator_vs_missing_calculation",na.rm=T) && 
+          !is.na(for_import_id)) {
         
-        status_message(class="none","Saving ",nrow(current_results)," results to database...\n")
-
-        system_upload_data <- current_results[insert_action==TRUE & 
-                                              omit_reporting==FALSE,
-                                                    .(current_data_id,
-                                                      rsf_pfcbl_id,
-                                                      indicator_id,
-                                                      reporting_asof_date,
-                                                      data_unit,
-                                                      data_value,
-                                                      flagged)]
-
-        #This should occur in BEFORE trigger on rsf.data
-        #revert currency codes to LCU before uploaded, where applicable.  This will allow correct comparisons for changes in data units in the database
-        #and keeping LCU values as "LCU" enables system to manage changes to LCU context if there's a change in currency regeime (see Ghana change from GHC to GHS in 2007)
-        lcu_calculations <- current_data[rsf_indicators[data_type=="currency" & data_unit=="LCU",
-                                                        .(calculate_indicator_id=indicator_id)],
-                                          .(rsf_pfcbl_id=calculate_rsf_pfcbl_id,
-                                            indicator_id=calculate_indicator_id,
-                                            reporting_asof_date=calculate_asof_date,
-                                            entity_local_currency_unit),
-                                          on=.(calculate_indicator_id),
-                                          nomatch=NULL][!is.na(entity_local_currency_unit) &
-                                                        entity_local_currency_unit != "LCU"]
-        
-        system_upload_data[lcu_calculations,
-                           data_unit:="LCU",
-                           on=.(rsf_pfcbl_id,
-                                indicator_id,
-                                reporting_asof_date,
-                                data_unit=entity_local_currency_unit)]
-        
-        
-        db_add_update_data_system(pool=pool,
-                                  for_import_id=for_import_id,
-                                  for_formula_calculation_rank=for_formula_calculation_rank,
-                                  system_upload_data=system_upload_data)
-        
+        reported_columns <- dbGetQuery(pool,"
+      select distinct ith.indicator_id 
+      from p_rsf.reporting_import_template_headers ith
+      where import_id = $1::int",
+                                       params=list(for_import_id))
+        calculation_flags[,omit:=FALSE]
+        calculation_flags[check_name=="sys_calculator_vs_missing_calculation" & !for_indicator_id %in% reported_columns$indicator_id,
+                          omit:=TRUE]
+        calculation_flags <- calculation_flags[omit==FALSE]
       }
       
-      #For all the insert/overwrite data we've calculated it *should* generate a new data_id and push the evaluation_id into non-current because that data_id isn't current (removing the old flag, effectively)
-      #Unless that old flag was re-assigned to entity_reporting for some reason and the older data_id remains valid....
-      #All new calculation flags should be the most current and only one calculator flag should exist on a data point at any given time.
-      #So delete all the calculation flags on the current dataset that's just been calculated
+      calculation_flags <- calculation_flags[,
+                                             .(rsf_pfcbl_id,
+                                               for_indicator_id,
+                                               check_asof_date,
+                                               indicator_check_id,
+                                               check_formula_id,
+                                               check_message,
+                                               variance,
+                                               data_check_value,
+                                               data_check_unit)]
       
-      #Calculator checks:
-      #sys_calculator_failed                       - Can't calculate
-      #sys_calculator_vs_reported_calculation      - Calculator disagrees with manual reporting and denied to overwrite (HAS DATA)
-      #sys_calculator_overwrote_manual_calculation - Calculator disagrees with manual reporting of same as-of date and did overwrite
-      #sys_calculator_vs_missing_calculation       - Calculator disagrees with manual reporting of different as-of date and did overwrite
-      #conn <- poolCheckout(pool)
-      #dbBegin(conn)
-      #dbRollback(conn)
       
-      #this is everything we just calculated (since calculations ocurr by date segment, date must be unique)
-      #so, validate it!
-      #presumably, inserted calculations have already been validated...but it doesn't hurt much to be thorough and ensure
-      #because it's possible (and frequent) that a calculated result that is identical to an existing result gets excluded on insert
-      #for data_is_meaningfully_different function.  So we don't want to leave a calculation pending evaluation.
-      nx <- poolWithTransaction(pool,function(conn) {
+      #Moved here to upload flags associated with each round of current calculations
+      #This can result in more uploads to rsf_data_checks (in smaller batches)
+      #but, importantly, since the conflict data was introduced, we want any conflict data results to be available for formulas that query them on subsequent rounds.
+      db_add_update_checks(pool=pool,
+                           data_checks=calculation_flags,
+                           for_import_id=for_import_id,
+                           #AUG2026: Yes! Now db_add_update_checks will set to NA if not applicable.
+                           #No! Because if we submit a data correction, etc, and that template with a correction triggers a cascade across other metrics
+                           #then we want the system to find the most relevant import that upload the data that's being overwritten and not necessarily 
+                           #the import that triggered the changes/overwrites.
+                           #for_import_id=for_import_id, #since data upload matches to import (if provided), flags should be matched, else confusing.
+                           consolidation_threshold=NA)
+      
+      debugtime("rsf_program_perform_calculations","db_add_update_checks completed ",as.numeric(Sys.time()-t20,"secs"))
+    }
+    
+    
+    #conn <- poolCheckout(pool)
+    #dbBegin(conn)
+    #dbRollback(conn)
+    
+    #this is everything we just calculated (since calculations ocurr by date segment, date must be unique)
+    #so, validate it!
+    #presumably, inserted calculations have already been validated...but it doesn't hurt much to be thorough and ensure
+    #because it's possible (and frequent) that a calculated result that is identical to an existing result gets excluded on insert
+    #for data_is_meaningfully_different function.  So we don't want to leave a calculation pending evaluation.
+    nx <- poolWithTransaction(pool,function(conn) {
+      
+      dbExecute(conn,"create temp table _validations(rsf_pfcbl_id int,
+                                                     indicator_id int,
+                                                     flagged bool)
+                on commit drop;")
+      
+      dbAppendTable(conn,
+                    name="_validations",
+                    value=validate_results[,
+                                           .(rsf_pfcbl_id,
+                                             indicator_id,
+                                             flagged)])
+      dbExecute(conn,"analyze _validations")
+      
+      #if it was flagged, then calculation_flags has inserted/updated it
+      #whereas if it's not flagged, then the calculator calculated it and determined that no flags are applicable.  So delete it!
+      dbExecute(conn,"
+        delete from p_rsf.rsf_data_checks rdc
+        using _validations val 
+        where val.flagged is false
+          and rdc.rsf_pfcbl_id = val.rsf_pfcbl_id 
+          and rdc.indicator_id = val.indicator_id
+          and rdc.check_asof_date = $1::date
+          and rdc.indicator_check_id = any(select ic.indicator_check_id 
+                                           from p_rsf.indicator_checks ic 
+                                           where ic.is_calculator_check = true)
+          and rdc.check_data_id_is_current = true",
+          params=list(unique(as.character(current_results$reporting_asof_date)))) #because calculation date is the same for every round of calculations, no need to upload it to tmp table
+      
+      dbExecute(conn,"
+      delete from p_rsf.rsf_data_calculation_evaluations dce
+      using _validations val
+        where val.rsf_pfcbl_id = dce.rsf_pfcbl_id
+          and val.indicator_id = dce.indicator_id
+          and dce.calculation_asof_date =  $1::date",
+          params=list(unique(as.character(current_results$reporting_asof_date)))) #because calculation date is the same for every round of calculations, no need to upload it to tmp table
+      
+      
+    })
+    debugtime("rsf_program_perform_calculations","p_rsf.rsf_data_calculation_evaluations validated",as.numeric(Sys.time()-t20,"secs"))
+    
+    #For those calculations that required an fx conversion, save the data ID of the fx value used as part of the calculation
+    #(so that if that data_id becomes stale, it can invalidate the calculation that relied on it)
+    #UPDATED: to omit fx_data_id -- can only result where fx coversion is_recovery pulls-in global instead of facility reported value.
+    #metric will be flagged in that case.
+    fx_calculations <- fx_calculations[!is.na(fx_data_id)]
+    if (!empty(fx_calculations)) {
+      
+      t2 <- Sys.time()
+      # conn <- poolCheckout(pool);
+      # dbBegin(conn)
+      # dbRollback(conn)
+      poolWithTransaction(pool,function(conn) {
         
-        dbExecute(conn,"create temp table _validations(rsf_pfcbl_id int,
-                                                       indicator_id int)
-                  on commit drop;")
+        dbExecute(conn,"create temp table _temp_fx_ids(rsf_pfcbl_id int,
+                                                       indicator_id int,
+                                                       reporting_asof_date date,
+                                                       fx_data_id int)
+                        on commit drop;")
         
         dbAppendTable(conn,
-                      name="_validations",
-                      value=unique(current_results[,.(rsf_pfcbl_id,
-                                                      indicator_id)]))
-        dbExecute(conn,"analyze _validations")
+                      name="_temp_fx_ids",
+                      value=fx_calculations)
         
-        dbExecute(conn,"
-        delete from p_rsf.rsf_data_calculation_evaluations dce
-        using _validations val
-          where val.rsf_pfcbl_id = dce.rsf_pfcbl_id
-            and val.indicator_id = dce.indicator_id
-            and dce.calculation_asof_date =  $1::date",
-            params=list(unique(as.character(current_results$reporting_asof_date)))) #because calculation date is the same for every round of calculations, no need to upload it to tmp table
+        dbExecute(conn,"analyze _temp_fx_ids")
         
-        dbExecute(conn,"
-          delete from p_rsf.rsf_data_checks rdc
-          using _validations val 
-          where val.rsf_pfcbl_id = rdc.rsf_pfcbl_id
-            and val.indicator_id = rdc.indicator_id
-            and rdc.check_asof_date = $1::date
-            and rdc.indicator_check_id = any(select ic.indicator_check_id 
-                                             from p_rsf.indicator_checks ic 
-                                             where ic.is_calculator_check = true)
-            and rdc.check_data_id_is_current = true",
-          params=list(unique(as.character(current_results$reporting_asof_date)))) #because calculation date is the same for every round of calculations, no need to upload it to tmp table
-
+        dbExecute(conn,"delete from p_rsf.rsf_data_current_fx dcf
+                        where exists(select true from _temp_fx_ids fids
+                                     where fids.rsf_pfcbl_id = dcf.rsf_pfcbl_id
+                                       and fids.indicator_id = dcf.indicator_id
+                                       and fids.reporting_asof_date = dcf.reporting_asof_date)
+                          and not exists(select true from _temp_fx_ids fids
+                                         where fids.rsf_pfcbl_id = dcf.rsf_pfcbl_id
+                                           and fids.indicator_id = dcf.indicator_id
+                                           and fids.reporting_asof_date = dcf.reporting_asof_date
+                                           and fids.fx_data_id = dcf.fx_data_id)")
+        
+        errors <- dbGetQuery(conn,"
+          select true 
+          from _temp_fx_ids fids 
+          where not exists(select * from p_rsf.rsf_data_current rdc
+                           where rdc.data_id = fids.fx_data_id)
+        ")
+        
+        if (!empty(errors)) {
+          print("Catching error for fk constraint on rsf_data_current_fx")
+          print(errors)
+          status_message("Catching error for fk constraint on rsf_data_current_fx")
+          status_message(errors)
+          print("fx_calculations")
+          print(fx_calculations)
+          status_message("fx calculations")
+          status_message(fx_calculations)
+        }
+        
+        dbExecute(conn,"insert into p_rsf.rsf_data_current_fx(rsf_pfcbl_id,
+                                                              indicator_id,
+                                                              reporting_asof_date,
+                                                              fx_data_id)
+                        select
+                          fids.rsf_pfcbl_id,
+                          fids.indicator_id,
+                          fids.reporting_asof_date,
+                          fids.fx_data_id
+                        from _temp_fx_ids fids
+                        on conflict do nothing;
+                  ")
       })
       
-      #For those calculations that required an fx conversion, save the data ID of the fx value used as part of the calculation
-      #(so that if that data_id becomes stale, it can invalidate the calculation that relied on it)
-      if (!empty(fx_calculations)) {
-        
-        t2 <- Sys.time()
-        # conn <- poolCheckout(pool);
-        # dbBegin(conn)
-        # dbRollback(conn)
-        poolWithTransaction(pool,function(conn) {
-          
-          dbExecute(conn,"create temp table _temp_fx_ids(rsf_pfcbl_id int,
-                                                         indicator_id int,
-                                                         reporting_asof_date date,
-                                                         fx_data_id int)
-                          on commit drop;")
-          
-          dbAppendTable(conn,
-                        name="_temp_fx_ids",
-                        value=fx_calculations)
-          
-          dbExecute(conn,"analyze _temp_fx_ids")
-          
-          dbExecute(conn,"delete from p_rsf.rsf_data_current_fx dcf
-                          where exists(select true from _temp_fx_ids fids
-                                       where fids.rsf_pfcbl_id = dcf.rsf_pfcbl_id
-                                         and fids.indicator_id = dcf.indicator_id
-                                         and fids.reporting_asof_date = dcf.reporting_asof_date)
-                            and not exists(select true from _temp_fx_ids fids
-                                           where fids.rsf_pfcbl_id = dcf.rsf_pfcbl_id
-                                             and fids.indicator_id = dcf.indicator_id
-                                             and fids.reporting_asof_date = dcf.reporting_asof_date
-                                             and fids.fx_data_id = dcf.fx_data_id)")
-          
-          errors <- dbGetQuery(conn,"
-            select true 
-            from _temp_fx_ids fids 
-            where not exists(select * from p_rsf.rsf_data_current rdc
-                             where rdc.data_id = fids.fx_data_id)
-          ")
-          
-          if (!empty(errors)) {
-            print("Catching error for fk constraint on rsf_data_current_fx")
-            print(errors)
-            status_message("Catching error for fk constraint on rsf_data_current_fx")
-            status_message(errors)
-            print("fx_calculations")
-            print(fx_calculations)
-            status_message("fx calculations")
-            status_message(fx_calculations)
-          }
-          dbExecute(conn,"insert into p_rsf.rsf_data_current_fx(rsf_pfcbl_id,
-                                                                indicator_id,
-                                                                reporting_asof_date,
-                                                                fx_data_id)
-                          select
-                            fids.rsf_pfcbl_id,
-                            fids.indicator_id,
-                            fids.reporting_asof_date,
-                            fids.fx_data_id
-                          from _temp_fx_ids fids
-                          on conflict do nothing;
-                    ")
-        })
-        
-        
-        debugtime("rsf_program_perform_calculations","register_fx_rate_applied",as.numeric(Sys.time()-t2,"secs"))
-      }
-
+      
+      debugtime("rsf_program_perform_calculations","register_fx_rate_applied",as.numeric(Sys.time()-t20,"secs"))
     }
-  
-  
-  
-  if (!empty(calculation_flags)) {
-    
-    status_message(class="warning","Calculator flagged ",nrow(calculation_flags)," calculation issues...\n")
-    
-    #testing
-    #testing <- sapply(strsplit(calculation_flags$check_message,split=" -> "),function(x) { length((trimws(unlist(x))))==2 && length(unique(trimws(unlist(x))))==1 })
-    #if (any(testing)) { browser() }
 
-    variance_results <- current_results[flagged == TRUE &
-                                        data_type %in% c("number","percent","currency","date","currency_ratio"),
-                                        .(rsf_pfcbl_id,
-                                          indicator_id,
-                                          reporting_asof_date,
-                                          data_type,
-                                          data_value,
-                                          current_data_value,
-                                          current_data_id,
-                                          fx_value)]
-    
-    variance_results[,variance_tolerance_allowed:=TRUE]
-    
-    variance_results[data_type=="date",
-                     `:=`(data_value=suppressWarnings(as.numeric(ymd(data_value))),
-                          current_data_value=suppressWarnings(as.numeric(ymd(current_data_value))))]
-    
-    #MULTIPLY BY 100 to NOW (and pass to checks_add_update)
-    variance_results[,
-                     variance:=abs(fcase(data_type=="percent",suppressWarnings(100*(as.numeric(current_data_value)-as.numeric(data_value))),  #Percentage points
-                                         data_type=="date",suppressWarnings((as.numeric(current_data_value)-as.numeric(data_value))),     #Date variance in days
-                                         data_type=="currency" & !is.na(fx_value),suppressWarnings(100*((as.numeric(current_data_value)/as.numeric(fx_value))-1)),
-                                         !data_type %in% c("date","percent"),suppressWarnings(100*((as.numeric(current_data_value)/as.numeric(data_value))-1)), #Percent
-                                         default=0)
-                                   )]
-    
-    variance_results <- variance_results[!is.na(variance) &
-                                         !is.na(current_data_id)]
-    
-    variance_results[is.same_number(0,variance),
-                     variance:=0]
-    
-    #if we have divide by zero or other oddity in calculating the variance, set to 101%
-    variance_results[is.nan(variance) |
-                     is.infinite(variance),
-                     variance:=101]
-    
-    
-    variance_results[,variance_message:=fcase(data_type=="date",paste0(round(variance,0)," DAYS"),
-                                              data_type!="date",paste0(round(variance,1),"%"))]
-    
-    calculation_flags <- calculation_flags[,
-                                           .(rsf_pfcbl_id,
-                                             for_indicator_id=indicator_id,
-                                             check_formula_id,
-                                             check_asof_date=reporting_asof_date,
-                                             check_name,
-                                             check_message,
-                                             data_check_value,
-                                             data_check_unit)]
-    
-    check_names <- unique(calculation_flags$check_name)
-    
-    
-    if (!all(check_names %in% rsf_calculator_checks$check_name)) {
-      stop("Failed to lookup system check names designated as is_calculator_check=true: ",
-           paste0(check_names[-which(check_names %in% rsf_calculator_checks$check_name)],
-                  collapse=" AND ALSO "))
-    }
-    
-    calculation_flags[,
-                      variance_tolerance_allowed:=FALSE]
-    
-    calculation_flags[rsf_calculator_checks,
-                      `:=`(indicator_check_id=i.indicator_check_id,
-                           variance_tolerance_allowed=i.variance_tolerance_allowed),
-                      on=.(check_name)]
-    
-
-    calculation_flags[,variance:=as.numeric(NA)]
-    calculation_flags[variance_results,
-                      `:=`(variance=i.variance,
-                           check_message=paste0(check_message," (",i.variance_message," variance)")),
-                      on=.(rsf_pfcbl_id,
-                           for_indicator_id=indicator_id,
-                           check_asof_date=reporting_asof_date,
-                           variance_tolerance_allowed)]
-    
-    #If this is a specific import and that import didn't report any columns related to these calculation overwrites,
-    #then flagging that it overwrote them becomes confusing regardless of the "missing calculation" caveate.
-    if (any(calculation_flags$check_name=="sys_calculator_vs_missing_calculation",na.rm=T) && 
-        !is.na(for_import_id)) {
-      reported_columns <- dbGetQuery(pool,"
-        select distinct ith.indicator_id 
-        from p_rsf.reporting_import_template_headers ith
-        where import_id = $1::int",
-      params=list(for_import_id))
-      calculation_flags[,omit:=FALSE]
-      calculation_flags[check_name=="sys_calculator_vs_missing_calculation" & !for_indicator_id %in% reported_columns$indicator_id,
-                        omit:=TRUE]
-      calculation_flags <- calculation_flags[omit==FALSE]
-    }
-    calculation_flags <- calculation_flags[,
-                                           .(rsf_pfcbl_id,
-                                             for_indicator_id,
-                                             check_asof_date,
-                                             indicator_check_id,
-                                             check_formula_id,
-                                             check_message,
-                                             variance,
-                                             data_check_value,
-                                             data_check_unit)]
-    
-    
-    #Moved here to upload flags associated with each round of current calculations
-    #This can result in more uploads to rsf_data_checks (in smaller batches)
-    #but, importantly, since the conflict data was introduced, we want any conflict data results to be available for formulas that query them on subsequent rounds.
-    db_add_update_checks(pool=pool,
-                             data_checks=calculation_flags,
-                             for_import_id=for_import_id,
-                             #AUG2026: Yes! Now db_add_update_checks will set to NA if not applicable.
-                             #No! Because if we submit a data correction, etc, and that template with a correction triggers a cascade across other metrics
-                             #then we want the system to find the most relevant import that upload the data that's being overwritten and not necessarily 
-                             #the import that triggered the changes/overwrites.
-                             #for_import_id=for_import_id, #since data upload matches to import (if provided), flags should be matched, else confusing.
-                             consolidation_threshold=NA)
   }
+
 
   debugtime("rsf_program_perform_calculations","Done!",format(Sys.time()-t20))
   return (current_results)

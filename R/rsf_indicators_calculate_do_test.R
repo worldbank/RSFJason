@@ -1,7 +1,7 @@
 # 
 # reporting_current_date <- '2026-09-30'
-# indicator_id <-6588
-# rsf_pf_id <- 37369
+# indicator_id <-42834
+# rsf_pf_id <- 71632
 # all_parameters <- F
 #x<-rsf_indicators_calculate_do_test(pool,rsf_pf_id,indicator_id,reporting_current_date,all_parameters=T,CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
 
@@ -124,7 +124,6 @@ rsf_indicators_calculate_do_test <- function(pool,
     setDT(rsf_calculator_checks)
     
     test_results <- rsf_program_perform_calculations(pool=pool,
-                                                     #rsf_pf_id=rsf_pf_id,
                                                      current_data=test_calculation,
                                                      rsf_indicators=rsf_indicators,
                                                      rsf_calculator_checks=rsf_calculator_checks,

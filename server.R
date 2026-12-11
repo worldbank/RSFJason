@@ -10,8 +10,8 @@ server <- function(input, output, session)
   server_module_registry <- list()
   
   DBPOOL <- dbStart(database=DATABASE_LOCATION)
-  if (!is.null(DBPOOL) && pool::dbIsValid(DBPOOL)) { print("DBPOOL (MAIN) Started")
-  } else { print("DBPOOL (MAIN) FAILED TO START") }
+  if (!is.null(DBPOOL) && pool::dbIsValid(DBPOOL)) { message("DBPOOL (MAIN) Started")
+  } else { message("DBPOOL (MAIN) FAILED TO START") }
   
   observeEvent(session, { 
     
@@ -398,12 +398,19 @@ observeEvent(list(LOGGEDIN(),
       and ust.setting_name = 'server_programs__selected_program'",
     params=list(USER_ID()))
   
+  #user entering with a zero-version create request (ZID)
   
+
   #2: If our URL parameter has an ID, they've selected to load a specific ID
   #So overwrite the last-viewed facility selection.
   if (length(query)) {
+    
     qids <- suppressWarnings(as.numeric(trimws(names(query))))
     qids <- qids[!is.na(qids)]
+    
+    zversion_id <- na.omit(suppressWarnings(as.numeric(trimws(query[which(names(query) %in% c("ID","ZID"))]))))
+    
+    if (length(qids) && length(zversion_id)) quids <- zversion_id[[1]]
     
     if (length(qids)) {
       qid <- DBPOOL %>% dbGetQuery("
@@ -439,8 +446,7 @@ observeEvent(list(LOGGEDIN(),
   #user entering with a load report request (RID) or load exported report request (EID)
   export_id <- na.omit(suppressWarnings(as.numeric(trimws(query[which(names(query)=="EID")]))))
   
-  #user entering with a zero-version create request (ZID)
-  zversion_id <- na.omit(suppressWarnings(as.numeric(trimws(query[which(names(query)=="ZID")]))))
+ 
   
   
   #3: If they have an Export ID specified, then load based on the export's specifications instead.
@@ -473,32 +479,18 @@ observeEvent(list(LOGGEDIN(),
     }
   }
 
-  if (length(zversion_id)) {
-      zid <- DBPOOL %>% dbGetQuery("
-        select
-          nids.rsf_pfcbl_id,
-          nids.sys_name,
-          nids.pfcbl_name,
-          ids.rsf_program_id,
-          ids.rsf_facility_id
-        from p_rsf.rsf_data_current_names_and_ids nids
-        inner join p_rsf.rsf_pfcbl_ids ids on ids.rsf_pfcbl_id = nids.rsf_pfcbl_id
-        where nids.id = $1::text
-          and nids.pfcbl_category = 'facility'
-        order by reporting_asof_date desc
-        limit 1",
-        params=list(zversion_id))
-      
-      if (!empty(zid)) {
+  if (any(names(query)=="ZERODATE",na.rm=T) && 
+      !empty(selected_facility)) {
         
-        setDT(zid)
-       
-        selected_facility <- zid[,.(rsf_pfcbl_id,rsf_facility_id,rsf_program_id)]
+        zdate <- trimws(query[which(names(query)=="ZERODATE")])
+        zero_date <- suppressWarnings(lubridate::as_date(zdate))
+        #allows, eg, ZERODATE=CURRENT
+        if (!length(zero_date) || any(is.na(zero_date))) zero_date <- today()
         
         zversion <- DBPOOL %>% dbGetQuery("
-          select * 
+          select *
           from (
-            select 
+            select
               ri.import_id,
               ri.import_rsf_pfcbl_id,
               ri.import_pfcbl_category,
@@ -506,27 +498,52 @@ observeEvent(list(LOGGEDIN(),
               ri.import_completed,
               ri.file_name,
               rt.is_client_reporting_template,
-              rt.is_zero_versionable
+              rt.is_zero_versionable,
+              ri.is_finalized,
+              nids.pfcbl_name
             from p_rsf.reporting_imports ri
             inner join p_rsf.reporting_templates rt on rt.template_id = ri.template_id
+            left join p_rsf.view_current_entity_names_and_ids nids on nids.rsf_pfcbl_id = ri.import_rsf_pfcbl_id
             where ri.import_rsf_pfcbl_id = $1::int
-            and rt.is_client_reporting_template is true
-            order by reporting_asof_date desc
+              and ri.reporting_asof_date <= $2::date
+              and rt.is_client_reporting_template is true
+            order by 
+              ri.reporting_asof_date desc,
+              ri.is_finalized desc
             limit 1
           ) zv
-          where users.rsf_pfcbl_id_validate_permissions(validate_account_id => $2::text,
-                                                        validate_rsf_pfcbl_id => v.import_rsf_pfcbl_id,
+          where users.rsf_pfcbl_id_validate_permissions(validate_account_id => $3::text,
+                                                        validate_rsf_pfcbl_id => zv.import_rsf_pfcbl_id,
                                                         validate_permission_name => 'WRITE',
                                                         raise_error => false) is true
-            and zv.import_completed is true
-        ",params=list(zid$rsf_pfcbl_id,USER_ID()))
+        ",params=list(selected_facility$rsf_pfcbl_id,
+                      zero_date,
+                      USER_ID()))
         
+        
+        
+
         if (!empty(zversion)) {
-          showNotification(ui=h3(div("Generating zero-version for ",zid$pfcbl_name),
-                                 div("Using ",zversion$file_name," as the template")))
-          
-          #session$sendInputMessage("import_action_id_zeroversion", list(value = zversion$import_id))
-          IMPORT_LIST__ZEROVERSION(zversion$import_id)
+
+          if (any(zversion$import_completed==FALSE,na.rm=T)) {
+            showNotification(ui=h3(div("Unable to generate zero-version for ",zversion$pfcbl_name," using ",
+                                       format_asof_date_label(zversion$reporting_asof_date,add_month = T),
+                                       " report"),
+                                   div("Because template ",zversion$file_name," is failed to upload; please delete and re-upload and finalize and re-try")))
+            
+          } else if (any(zversion$is_finalized==FALSE,na.rm=T)) {
+            showNotification(ui=h3(div("Unable to generate zero-version for ",zversion$pfcbl_name," using ",
+                                       format_asof_date_label(zversion$reporting_asof_date,add_month = T),
+                                       " report"),
+                                   div("Because template ",zversion$file_name," is NOT finalized")))
+            
+          } else {
+            showNotification(ui=h3(div("Generating zero-version for ",zversion$pfcbl_name),
+                                   div("Using ",zversion$file_name," as the template")))
+  
+            #session$sendInputMessage("import_action_id_zeroversion", list(value = zversion$import_id))
+            IMPORT_LIST__ZEROVERSION(zversion$import_id)
+          }
           
           #shinyjs::runjs("document.getElementById('server_datasets_import_action_id_zeroversion').click();")
         } else {
@@ -534,7 +551,6 @@ observeEvent(list(LOGGEDIN(),
                            ui=h3(div("Failed to generate zero-version for ",zid$pfcbl_name),
                                  div("Do you have WRITE permissions for this client? Did the last QR upload correctly?")))
         }
-      }
   }
   
   #selected_facility can be set by any other EID/ZID/ID requests
@@ -594,9 +610,11 @@ observeEvent(list(LOGGEDIN(),
   onSessionEnded(function() {
     print("Session onSessionEnded called.")
     
-    if (!is.null(DBPOOL) && any(pool::dbIsValid(DBPOOL)==TRUE,DBPOOL$valid)) {
-      print("Closing DBPOOL")
-      poolClose(DBPOOL)
+    pool <- DBPOOL
+    DBPOOL <<- NULL
+    if (!is.null(pool) && isTRUE(pool::dbIsValid(pool))) {
+      message("Closing Session DBPOOL")
+      try(pool::poolClose(pool),silent=TRUE)
     }
   })
 }

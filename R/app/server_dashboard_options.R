@@ -261,25 +261,5 @@ observeEvent(input$server_dashboard_options__flags_display, {
   
   SERVER_DASHBOARD_RUN_OPTIONS$flags_display <- intersect(c("active","resolved"),tolower(input$server_dashboard_options__flags_display))
 })
-  # 
-  # observeEvent(input$rsfdash_options_filter_status, {
-  #   status <- toupper(input$rsfdash_options_filter_status)
-  #   status <- status[status %in% c("ACTIVE","INACTIVE")]
-  #   if (isTruthy(status)) DASH_DATA_OPTIONS$filter_status <- status
-  #   else DASH_DATA_OPTIONS$filter_status <- as.character(NA)
-  # }, ignoreNULL=FALSE)
-  
-  # observeEvent(input$rsfdash_options_timeseries_format, { 
-  #   selected <- input$rsfdash_options_timeseries_format
-  #   if (isTruthy(selected) && selected %in% c("html","current")) DASH_DATA_OPTIONS$rsfdash_options_timeseries_format <- selected
-  #   else DASH_DATA_OPTIONS$rsfdash_options_timeseries_format <- "html"
-  # }, ignoreNULL=FALSE)
-  
 
-  # observeEvent(input$rsfdash_options_blanks, { 
-  #   selected <- input$display_blanks
-  #   if (isTruthy(selected) && selected %in% c("text","empty")) DASH_DATA_OPTIONS$display_blanks <- selected
-  #   else DASH_DATA_OPTIONS$display_blanks <- "text"
-  # }, ignoreNULL=FALSE)
-  
   

@@ -23,6 +23,7 @@ export_dashboard_view_to_excel <- function(pool,
   # report_id <<- report_id
   # report_note <<- report_note
   # export_asof_date <<- export_asof_date
+  
   # export_data <- as.data.table(ed)
   # export_data_flags <- as.data.table(cd)
   # opts <<- options
@@ -320,8 +321,32 @@ export_dashboard_view_to_excel <- function(pool,
     #stop("Write flags currently disabled")
     #t1 <- Sys.time()
     flagStyle <- createStyle(fontSize=9)
-
-    for (cname in (names(export_data))) {
+    data_cols <- {
+      #pivot "raw"
+      if (any(names(export_data_flags)=="VALUE")) {
+        c("VALUE")
+        
+      #pivot names or dates
+      } else if (any(names(export_data_flags)=="INDICATOR")) {
+        ind_col <- which(names(export_data_flags)=="INDICATOR")+1
+        
+        
+        if (isTRUE(ncol(export_data_flags) >= ind_col)) {
+          names(export_data_flags)[ind_col:ncol(export_data_flags)]
+        } else {
+          c()
+        }
+        
+      #default/data pivot
+      } else {
+        cols <- names(export_data_flags)
+        cols[!(grepl("^REPORTING",cols)==TRUE |
+               grepl("^[A-Z_]+$",cols)==TRUE |
+               !indicatorNames_getCategory(names(export_data_flags)) %in% c("global","facility","client","borrower","loan"))]
+      }
+    }
+    
+    for (cname in (data_cols)) {
       col_flags <- export_data_flags[[cname]]
       col_flags[nchar(col_flags)==0] <- as.character(NA)
 
@@ -331,7 +356,9 @@ export_dashboard_view_to_excel <- function(pool,
       for (row_num in 1:length(col_flags)) {
         flagtext <- col_flags[[row_num]]
         if (is.na(flagtext)) next
-
+        
+        flagtext <- as.character(flagtext)
+        
         comment <- createComment(author="System",
                                  comment=flagtext,
                                  visible=FALSE,

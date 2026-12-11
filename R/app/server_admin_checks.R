@@ -15,7 +15,7 @@ RSF_CHECKS <- eventReactive(SERVER_ADMIN_CHECKS.LOAD_RSF_CHECK(), {
     ic.check_name,
     ic.is_system,
     ic.check_class,
-  	ic.check_type,
+  	coalesce(ict.check_type,'none') as check_type,
   	ic.check_pfcbl_category, 
     ic.grouping,
     ic.subgrouping,
@@ -23,8 +23,10 @@ RSF_CHECKS <- eventReactive(SERVER_ADMIN_CHECKS.LOAD_RSF_CHECK(), {
     ic.auto_resolve_system_check,
     ic.auto_subscribe,
     ic.is_calculator_check,
-    array_to_string(formulas.txt,',') as formulas
+    array_to_string(formulas.txt,',') as formulas,
+    coalesce(ict.check_type_name,'UNCLASSIFIED') as check_type_name
   from p_rsf.indicator_checks ic
+  left join p_rsf.indicator_check_types ict on ict.check_type = ic.check_type
   left join lateral(select array_agg(trim(regexp_replace(concat(icf.check_formula_title,' ',icf.formula_comments),',',' '))) as txt
                     from p_Rsf.indicator_check_formulas icf
                     where icf.indicator_check_id = ic.indicator_check_id) as formulas on true")
@@ -32,6 +34,7 @@ RSF_CHECKS <- eventReactive(SERVER_ADMIN_CHECKS.LOAD_RSF_CHECK(), {
   if (empty(checks)) return (NULL)
   
   setDT(checks)
+  
   
   if (isTruthy(input$server_admin_indicators__search)) {
     updateTextInput(session=session,
@@ -54,6 +57,14 @@ RSF_CHECK_TYPES <- eventReactive(RSF_CHECKS(), {
    from p_rsf.indicator_check_types ict")
   
   setDT(types)
+  
+  types[,
+         check_type_color:=fcase(grepl("^none",check_type),"pink",
+                                 grepl("^data",check_type),"violet",
+                                 grepl("^business",check_type),"skyblue",
+                                 grepl("^contract",check_type),"limegreen",
+                                 default="pink")]
+  
   types[,type_class:=gsub("^([a-z]+)_.*","\\1",check_type)]
   types[,type_class_label:=fcase(type_class=="contract","Contract Compliance",
                                  type_class=="business","Business Rules",
@@ -198,6 +209,20 @@ observeEvent(RSF_CHECK_TYPES(), {
                        inputId="server_admin_checks__filter",
                        choices=type.choices,
                        selected=types.selected)
+  
+  updateSelectizeInput(session=session,
+                       inputId="ui_setup__checks_type_filter",
+                       choices=c(`No Filter`="",
+                                 setNames(RSF_CHECK_TYPES()$check_type,
+                                          paste0("<i class='fa-solid fa-square' style='color:",
+                                                 RSF_CHECK_TYPES()$check_type_color,
+                                                 "'></i>",
+                                                 RSF_CHECK_TYPES()$check_type_name))),
+                       options=list(placeholder="Any Flags",
+                                    render = I("{
+                                                                            item: function(item, escape) { return '<div>' + item.label + '</div>'; },
+                                                                            option: function(item, escape) { return '<div>' + item.label + '</div>'; }
+                                                                           }")))
   
 },ignoreInit=FALSE,ignoreNULL=FALSE)
 
@@ -544,7 +569,7 @@ observeEvent(input$server_admin_checks__edit_check_add_formulas, {
   ui <- server_admin_checks_formulas.module_ui(id=ns(id),
                                                formula=as.list(new_formula),
                                                rsf_indicators=RSF_INDICATORS(),
-                                               start.collapsed=FALSE)
+                                               start.collapsed=TRUE) #Pretty much always want this
   
   server_admin_checks_formulas.module_server(id=ns(id),
                                              module_id=id,

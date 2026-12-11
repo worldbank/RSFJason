@@ -1,9 +1,9 @@
 #NEW
 db_add_update_checks <- function(pool,
-                                     data_checks,
-                                     for_import_id=NA,
-                                     consolidation_threshold=NA,
-                                     drop.timeseries.redundancies=FALSE) 
+                                 data_checks,
+                                 for_import_id=NA,
+                                 consolidation_threshold=NA,
+                                 drop.timeseries.redundancies=FALSE) 
 {
 
   
@@ -16,6 +16,7 @@ db_add_update_checks <- function(pool,
     if (anyNA(data_checks$rsf_pfcbl_id)) stop("NA rsf_pfcbl_id not allowed")
     
     for_import_id <- suppressWarnings(as.numeric(for_import_id))
+    
     #if (anyNA(data_checks$for_indicator_id)) stop("NA for indicator_id not allowed: ensure user checks identify indicator_id on which to apply before upload")
     #if (!empty(data_checks[is.na(indicator_id) & is.na(check_formula_id)])) stop("system checks must submit NA check_formula_id and a value for indicator_id and user checks, the inverse")
     #if (length(using_reporting_cohort_id) != 1) { stop("Only one using_reporting_cohort_id value allowed, NA by default") }
@@ -119,7 +120,9 @@ db_add_update_checks <- function(pool,
                                                         check_data_id_is_current bool,
                                                         data_check_value text,
                                                         data_check_unit text,
-                                                        config_id int)
+                                                        config_id int,
+                                                        rsf_pf_id int,
+                                                        for_import_id int)
                     on commit drop")
   
           dbExecute(conn,"create TEMP table _temp_add_checks(rsf_pfcbl_id int,
@@ -132,7 +135,9 @@ db_add_update_checks <- function(pool,
                                                              data_check_value text,
                                                              data_check_unit text,
                                                              data_id int,
-                                                             flag_id int)
+                                                             flag_id int,
+                                                             rsf_pf_id int,
+                                                             for_import_id int)
                       on commit drop;")
 
           dbAppendTable(conn,
@@ -154,12 +159,9 @@ db_add_update_checks <- function(pool,
                                  ids.deactivated_in_reporting_asof_date > tac.check_asof_date))
                       )
           ")
-        
-          
-        
-          
         }   
 
+    
         {
           
           
@@ -195,12 +197,15 @@ db_add_update_checks <- function(pool,
                                left join p_rsf.rsf_data_current rdc on rdc.rsf_pfcbl_id = ids.rsf_pfcbl_id
                                                                    and rdc.indicator_id = cfp.parameter_indicator_id
                                                                    and rdc.reporting_asof_date <= tac.check_asof_date
+                               
                                where cfp.check_formula_id = tac.check_formula_id
                                  and cfp.parameter_pfcbl_category = ids.pfcbl_category
                                  and cfp.is_calculation_trigger_parameter is true
                                order by
                                 rdc.reporting_asof_date desc, -- most recently-updated data point.
                                 cfp.parameter_trigger_by_reporting asc, -- false first (invariably an entity_reporting indicator) and least meaningful flag destination; defult set below
+                                rdc.is_calculated asc, -- user data first
+                                rdc.data_time asc, -- first data first
                                 cfp.parameter_indicator_id asc,
                                 rdc.data_id desc
                                limit 1) as updated on true
@@ -237,6 +242,46 @@ db_add_update_checks <- function(pool,
           
           dbExecute(conn,"delete from _temp_add_checks tic where data_id is NULL")
           
+          dbExecute(conn,"
+            update _temp_add_checks tac
+            set rsf_pf_id = ids.rsf_pf_id
+            from p_rsf.rsf_pfcbl_ids ids
+            where ids.rsf_pfcbl_id = tac.rsf_pfcbl_id")
+          
+
+          dbExecute(conn,"
+            with currentest_imports as (
+              
+              select 
+                tic.rsf_pf_id,
+                tic.check_asof_date,
+                imp.import_id
+              from (select distinct
+                tac.rsf_pf_id,
+                tac.check_asof_date
+                from _temp_add_checks tac
+              ) tic
+              inner join lateral (
+                select ri.import_id
+                from p_rsf.reporting_imports ri
+                inner join p_rsf.reporting_templates rt on rt.template_id = ri.template_id
+                where ri.import_rsf_pfcbl_id = tic.rsf_pf_id
+                  and ri.reporting_asof_date <= tic.check_asof_date
+                order by 
+                  ri.reporting_asof_date desc, -- most recent first
+                  ri.import_id is not distinct from (NULLIF($1::text,'NA')::int) desc,
+                  rt.is_client_reporting_template desc, -- reporting templates first
+                  ri.import_time desc
+                limit 1) as imp on true
+              
+              )
+            update _temp_add_checks tac
+            set for_import_id = ci.import_id
+            from currentest_imports ci
+            where ci.rsf_pf_id = tac.rsf_pf_id
+              and ci.check_asof_date = tac.check_asof_date;
+          ",params=list(for_import_id))
+          
           #This can happen in the very rare cases where the for_indicator_id doesn't match the rsf_data's indicator_id entry for that data_id
           #So we'll take the data_id from the last entity_reporting and leave the indicator assigned to the for_indicator_id that doesn't actually exists
           #This can occur when a facility unsubscribes to an indicator, for example but system seeks to flag it anyway (such as for templates that submit indicators that are configured to ignore)
@@ -267,7 +312,7 @@ db_add_update_checks <- function(pool,
             print(x)
             stop("_temp_add_checks failed to resolve data_id to apply flag.  see logs for details.")
           
-        }
+          }
         }
           #x<-dbGetQuery(conn,"select tac.*,ind.indicator_name,ind.data_category,ids.pfcbl_category from _temp_add_checks tac inner join p_rsf.indicators ind on ind.indicator_id = tac.for_indicator_id inner join p_rsf.rsf_pfcbl_ids ids on ids.rsf_pfcbl_id = tac.rsf_pfcbl_id");setDT(x)
         {
@@ -282,77 +327,57 @@ db_add_update_checks <- function(pool,
           #delete where data already has this flag and this message (its redundant)
           #But also "modernize" its for_import_id, that is if a check was run historically on a future data point ... and now the future is here ...
           #Then reassign the check to the current import
-          nx <- dbGetQuery(conn,"
-            with redundant as (
-              select 
-                rdc.evaluation_id,
-                rdc.for_import_id as previous_import_id,
-                rdc.data_id,
-                rdc.check_asof_date,
-                rdc.indicator_check_id,
-                rdc.check_formula_id,
-                tac.check_message,
-                $1::int as current_import_id
-              from p_rsf.rsf_data_checks rdc
-              inner join _temp_add_checks tac on rdc.data_id = tac.data_id
-                                             and rdc.check_asof_date = tac.check_asof_date
-                                             and rdc.indicator_check_id = tac.indicator_check_id
-                                             and rdc.check_formula_id is not distinct from tac.check_formula_id
-                                             and rdc.check_message is not distinct from tac.check_message
-            ),
-            new_import as (
-              update p_rsf.rsf_data_checks rdc
-                set for_import_id = red.current_import_id
-              from redundant red
-              inner join p_rsf.reporting_imports ri on ri.import_id = red.current_import_id
-              where red.current_import_id is not null
-                and rdc.evaluation_id = red.evaluation_id
-                and rdc.for_import_id is distinct from red.current_import_id
-                and rdc.check_asof_date = ri.reporting_asof_date
-              returning true
-            ),
-            remove as (
-              delete from _temp_add_checks tac
-              using redundant red
-              where red.data_id = tac.data_id
-                and red.check_asof_date = tac.check_asof_date
-                and red.indicator_check_id = tac.indicator_check_id
-                and red.check_formula_id is not distinct from tac.check_formula_id
-                and red.check_message is not distinct from tac.check_message
-             returning true
-            )
-            select distinct null
-            from new_import
-            
-            union all
-            
-            select distinct null
-            from remove",
-            params=list(for_import_id))
+          dbExecute(conn,"
+            update p_rsf.rsf_data_checks rdc
+            set for_import_id = tac.for_import_id
+            from _temp_add_checks tac
+            where rdc.data_id = tac.data_id
+              and rdc.check_asof_date = tac.check_asof_date
+              and rdc.indicator_check_id = tac.indicator_check_id
+              and rdc.check_formula_id is not distinct from tac.check_formula_id
+              and rdc.check_message is not distinct from tac.check_message
+              and rdc.for_import_id is distinct from tac.for_import_id")
+          
+          dbExecute(conn,"
+            delete from _temp_add_checks tac
+            using p_rsf.rsf_data_checks rdc
+            where rdc.data_id = tac.data_id
+              and rdc.check_asof_date = tac.check_asof_date
+              and rdc.indicator_check_id = tac.indicator_check_id
+              and rdc.check_formula_id is not distinct from tac.check_formula_id
+              and rdc.check_message is not distinct from tac.check_message
+              and rdc.data_check_value is not distinct from tac.data_check_value
+              and rdc.data_check_unit is not distinct from tac.data_check_unit")
+          
+          
           
           #Because check messages can change.
           dbExecute(conn,"
-          update p_rsf.rsf_data_checks rdc
-          set check_message = tac.check_message
-          from _temp_add_checks tac
-          where rdc.rsf_pfcbl_id = tac.rsf_pfcbl_id
-            and rdc.check_asof_date = tac.check_asof_date
-            and rdc.indicator_check_id = tac.indicator_check_id::int
-            and rdc.check_formula_id is not distinct from tac.check_formula_id
-            and tac.check_formula_id is not null
-            and rdc.check_data_id_is_current = true
-            and rdc.check_message is distinct from tac.check_message")
-          
+            update p_rsf.rsf_data_checks rdc
+            set 
+              check_message = tac.check_message,
+              data_check_value = tac.data_check_value,
+              data_check_unit = tac.data_check_unit,
+              check_created_time = now()::timestamptz
+            from _temp_add_checks tac
+            where rdc.rsf_pfcbl_id = tac.rsf_pfcbl_id
+              and rdc.check_asof_date = tac.check_asof_date
+              and rdc.indicator_check_id = tac.indicator_check_id
+              and rdc.check_formula_id is not distinct from tac.check_formula_id
+              and tac.check_formula_id is not null
+              and rdc.check_data_id_is_current = true
+              and rdc.check_message is distinct from tac.check_message")
+            
           
           dbExecute(conn,"
-                  delete from _temp_add_checks tac
-                  where exists(select true from p_rsf.rsf_data_checks rdc
-                               where rdc.rsf_pfcbl_id = tac.rsf_pfcbl_id
-                                 and rdc.check_asof_date = tac.check_asof_date
-                                 and rdc.indicator_check_id = tac.indicator_check_id::int
-                                 and rdc.check_formula_id is not distinct from tac.check_formula_id
-                                 and tac.check_formula_id is not null
-                                 and rdc.check_data_id_is_current = true)")
+            delete from _temp_add_checks tac
+            using p_rsf.rsf_data_checks rdc
+            where rdc.rsf_pfcbl_id = tac.rsf_pfcbl_id
+              and rdc.check_asof_date = tac.check_asof_date
+              and rdc.indicator_check_id = tac.indicator_check_id
+              and rdc.check_formula_id is not distinct from tac.check_formula_id
+              and tac.check_formula_id is not null
+              and rdc.check_data_id_is_current = true")
           
           #when for_import_id is defined by call to this function, and drop.timeseries.redundancies==TRUE,
           #it's from template system checks
@@ -363,11 +388,12 @@ db_add_update_checks <- function(pool,
           #timeseries redundancies since the flag will only be triggered and/or applied to relevant data.
           #But templates are inherently repetitive and will bring the same issues forward in time and generate the same flags over and over
           #again without any checks on whether the data is new or not.
+          #But only as long as this check has been resolved (ie, don't bother us again) but if it's open and stays open, keep reminding.
           if (!is.na(for_import_id) && drop.timeseries.redundancies==TRUE) {
             dbExecute(conn,"
                       with last_checks as (
                         select distinct on (chk.rsf_pfcbl_id,chk.indicator_id,chk.indicator_check_id)
-                        chk.rsf_pfcbl_id,chk.indicator_id,chk.indicator_check_id,chk.check_message
+                        chk.rsf_pfcbl_id,chk.indicator_id,chk.indicator_check_id,chk.check_message,chk.check_status
                         from p_rsf.rsf_data_checks chk
                         inner join _temp_add_checks tac on tac.rsf_pfcbl_id = chk.rsf_pfcbl_id
                                                        and tac.for_indicator_id = chk.indicator_id
@@ -382,14 +408,16 @@ db_add_update_checks <- function(pool,
                         chk.indicator_id,
                         chk.indicator_check_id,
                         chk.check_data_id_is_current desc,
-                        chk.check_asof_date desc
+                        chk.check_asof_date desc,
+                        chk.evaluation_id desc
                       )
                       delete from _temp_add_checks tac
                       using last_checks lc
                       where lc.rsf_pfcbl_id = tac.rsf_pfcbl_id
                         and lc.indicator_id = tac.for_indicator_id
                         and lc.indicator_check_id = tac.indicator_check_id
-                        and lc.check_message is not distinct from tac.check_message;
+                        and lc.check_message is not distinct from tac.check_message
+                        and lc.check_status is NOT distinct from 'resolved';
                       ")
           }
           
@@ -421,7 +449,9 @@ db_add_update_checks <- function(pool,
                       																	check_data_id_is_current,
                       																	data_check_value,
                                                         data_check_unit,
-                                                        config_id) -- if the config auto-resolves: then its done.  But if it set to review, need to know how message arrived														
+                                                        config_id,
+                                                        rsf_pf_id,
+                                                        for_import_id) -- if the config auto-resolves: then its done.  But if it set to review, need to know how message arrived														
 																	
                           select 
                           	tac.data_id,
@@ -471,7 +501,9 @@ db_add_update_checks <- function(pool,
                           	NULL as check_data_id_is_current, -- before trigger will set this
                           	tac.data_check_value,
                             tac.data_check_unit,
-                            scc.config_id
+                            scc.config_id,
+                            tac.rsf_pf_id,
+                            tac.for_import_id
 
                           from _temp_add_checks tac
                           left join p_rsf.indicator_checks ic on ic.indicator_check_id = tac.indicator_check_id
@@ -522,21 +554,15 @@ db_add_update_checks <- function(pool,
   																NULL as check_data_id_is_current,
   																tdc.data_check_value,
                                   tdc.data_check_unit,
-                                  ri.import_id as for_import_id, -- import can only be tied to checks for same rsf_pf_id and same as-of date.
+                                  tdc.for_import_id,
                                   tdc.config_id,
-                                  coalesce(ids.rsf_facility_id,ids.rsf_program_id) as rsf_pf_id
-
+                                  tdc.rsf_pf_id
 
                                 from _temp_data_checks tdc
                                 -- we dont check deactivation date here because calculator checks can go into the future
                                 -- (although users wont be able to see them until theres some future reporting, usually; or see via dashboard)
-                                inner join p_rsf.rsf_pfcbl_ids ids on ids.rsf_pfcbl_id = tdc.rsf_pfcbl_id
-                                left join p_rsf.reporting_imports ri on ri.import_rsf_pfcbl_id = ids.rsf_pf_id
-                                                                    and ri.reporting_asof_date = tdc.check_asof_date
-                                                                    and ri.import_id = NULLIF($1::text,'NA')::int
-                                
-                                on conflict do nothing
-                          ",params=list(for_import_id))
+                               
+                                on conflict do nothing")
           
         }
     

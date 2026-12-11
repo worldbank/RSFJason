@@ -202,7 +202,7 @@ db_program_get_data  <- function(pool,
       pfcbl_sql <- paste0(pfcbl_sql," from p_rsf.rsf_pfcbl_ids ids ")
       
       if (grepl("ids.rsf_program_id",pfcbl_sql)) {
-        pfcbl_sql <- gsub("ids\\.rsf_program_id","rf.rsf_program_id",pfcbl_sql)
+        pfcbl_sql <- gsub("ids\\.rsf_program_id","coalesce(rf.rsf_program_id,ids.rsf_program_id) as rsf_program_id",pfcbl_sql)
         pfcbl_sql <- paste0(pfcbl_sql," 
                             left join p_rsf.rsf_facilities rf on rf.rsf_facility_id = ids.rsf_facility_id ")
       }

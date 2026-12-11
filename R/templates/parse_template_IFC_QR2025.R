@@ -346,7 +346,7 @@ parse_template_IFC_QR2025 <- function(pool,
       
       data_qdd <- as.Date(data_qdd)
       
-      if (data_qdd >= today()) {
+      if (data_qdd > (ceiling_date(today(),"quarter")-1)) {
         stop(paste0("Invalid reporting QDD date: ",data_qdd," is in the FUTURE!  This is not possible. Verify the QDD date is correct?"))
       }
       
@@ -370,6 +370,12 @@ parse_template_IFC_QR2025 <- function(pool,
         
         summary_sheet <- openxlsx2::read_xlsx(excelwb,sheet=summarySheet,row_names=F,col_names=F,detect_dates=T)
         setDT(summary_sheet)
+        
+        #this has to do with merge cells where column headers have been merged into column A instead of having A be blank and columns B and C only be merged.
+        if (!empty(summary_sheet[!is.na(A) & is.na(B)])) {
+          summary_sheet[!is.na(A) & is.na(B) & is.na(suppressWarnings(as.numeric(A))), #someone enters placeholder numbers in column A (why??). Filters out.
+                        B:=A]
+        }
         
         summary_formula_matrix <- openxlsx2::wb_to_df(excelwb,
                                                       sheet=summarySheet,
@@ -802,7 +808,7 @@ parse_template_IFC_QR2025 <- function(pool,
                               indicator_id=as.numeric(NA), #will be auto-assigned to reporting indicator
                               reporting_asof_date=reporting_asof_date,
                               check_name="sys_flag_indicator_not_found",
-                              check_message=paste0("List Tab defined name \"",name,"\""))]
+                              check_message=paste0("LABEL [Template] [",name,"] (Defined Name?)"))]
           
           unfound_labels <- unfound_labels[,.(rsf_pfcbl_id,
                                               indicator_id,
@@ -1198,13 +1204,14 @@ parse_template_IFC_QR2025 <- function(pool,
       #Exclude...UNLESS we want to do something with this header label and it's matched a mapping action
       one_label_no_data <- one_label_no_data[!(summary_sheet[one_label_no_data,original_row_num %in% label_matches$original_row_num])]
       if (any(one_label_no_data,na.rm = T)) summary_sheet <- summary_sheet[-one_label_no_data]
-      
+
+      #This is obsolete and legacy of older reporting templates      
       #Data values are reported in the data units column (and data "values" are themselves blank.  Ie, we've imported only units.  So interpret as values without units)
-      summary_sheet[is.na(data_value) & 
-                    !is.na(data_unit),
-                    `:=`(data_value=data_unit,
-                         data_unit=as.character(NA),
-                         data_column_num=3)]
+      # summary_sheet[is.na(data_value) & 
+      #               !is.na(data_unit),
+      #               `:=`(data_value=data_unit,
+      #                    data_unit=as.character(NA),
+      #                    data_column_num=3)]
   
       #label column comes before defined_name column 
       #and therefore labels will be header_row=1
@@ -1350,7 +1357,7 @@ parse_template_IFC_QR2025 <- function(pool,
                               indicator_id=as.numeric(NA), #will be auto-assigned to reporting indicator
                               reporting_asof_date=reporting_asof_date,
                               check_name="sys_flag_indicator_not_found",
-                              check_message=paste0("Summary Tab Row ",original_row_num," Column ",openxlsx2::int2col(header_row+1)," \"",label,"\""))]
+                              check_message=paste0("LABEL [Summary] [",label,"] Row ",original_row_num," Column ",openxlsx2::int2col(header_row+1)))]
           
           unfound_labels <- unfound_labels[,.(rsf_pfcbl_id,
                                               indicator_id,
@@ -1502,7 +1509,8 @@ parse_template_IFC_QR2025 <- function(pool,
     summary_sheet <- unique(summary_sheet)
     
     summary_sheet[rsf_indicators[!is.na(data_unit),
-                              .(indicator_name,data_unit,joincondition=as.character(NA))],
+                              .(indicator_name,data_unit,
+                                joincondition=as.character(NA))],
                reporting_submitted_data_unit := i.data_unit,
                on=.(indicator_name,
                     reporting_submitted_data_unit=joincondition)]
@@ -1822,7 +1830,7 @@ parse_template_IFC_QR2025 <- function(pool,
                               indicator_id=as.numeric(NA), #will be auto-assigned to reporting indicator
                               reporting_asof_date=reporting_asof_date,
                               check_name="sys_flag_indicator_not_found",
-                              check_message=paste0("QReport Column ",original_col_num," Row ",header_row,"  \"",label,"\""))]
+                              check_message=paste0("LABEL [QReport] [",label,"] Column ",original_col_num," Row ",header_row))]
           
           unfound_labels <- unfound_labels[,.(rsf_pfcbl_id,
                                               indicator_id,
@@ -2634,7 +2642,6 @@ parse_template_IFC_QR2025 <- function(pool,
         }
       }
     }
-    
     #start
     if (any(excelwb$sheet_names==sheetCURRENTFLAGS)) {
       
@@ -2642,7 +2649,7 @@ parse_template_IFC_QR2025 <- function(pool,
       #clean_sheet() does not clean tables.  So clean-up tables and this must happen FRIST
       #before clean_sheet removes the headers and leaves the tables object out of synch.
       existing_tables <- excelwb$get_tables(sheet=sheetCURRENTFLAGS)
-      if (nrow(existing_tables) && length(existing_tables)) {
+      if (length(existing_tables) && nrow(existing_tables)) {
         existing_tables <- existing_tables$tab_name
         if (length(existing_tables)) {
           for (tn in existing_tables) {

@@ -1,8 +1,7 @@
 db_add_update_data_system <- function(pool,
                                       for_import_id,
                                       for_formula_calculation_rank,
-                                      system_upload_data,
-                                      calculator_user_id=ACCOUNT_SYS_CALCULATOR$account_id)
+                                      system_upload_data)
 {
   expected_cols <- c("current_data_id",
                      "rsf_pfcbl_id",
@@ -41,7 +40,8 @@ db_add_update_data_system <- function(pool,
   #conn <- poolCheckout(pool)
   #dbBegin(conn)
   #dbRollback(conn)
-
+  
+  
   results_added <- poolWithTransaction(pool,function(conn) {
     
       
@@ -54,6 +54,15 @@ db_add_update_data_system <- function(pool,
         
         #print(paste0("- - - - Uploading ",nrow(system_upload_data)," data points"))
         
+        calculator_user_id <- unlist(dbGetQuery(conn,"
+          select vai.account_id 
+          from p_rsf.view_account_info vai
+          where is_system_account is true 
+            and login_name = 'rsfsyscalculator'"))
+        
+        if (!length(calculator_user_id) || nchar(calculator_user_id)==0) {
+          stop("Failed to identify SYSTEM CALCULATOR ACCOCUNT user account ID under users.accounts for login_name=rsfsyscalculator")
+        }
         
         dbExecute(conn,"create TEMP TABLE _temp_upload_system_data(current_data_id int,
                                                                    rsf_pfcbl_id int,
@@ -118,12 +127,17 @@ db_add_update_data_system <- function(pool,
                                     reporting_asof_date
                         )
                         delete from p_rsf.rsf_data_calculation_evaluations dce
-                        where exists(select * from redundancies red
+                        where exists(select true from redundancies red
                                     where red.rsf_pfcbl_id = dce.rsf_pfcbl_id
                                       and red.indicator_id = dce.indicator_id
                                       and red.reporting_asof_date = dce.calculation_asof_date)")
         
-      
+        
+        something <- unlist(dbGetQuery(conn,"select exists(select true from _temp_upload_system_data)::bool as something"))
+        if (!something) {
+          return (nx)
+        }
+        
         dbExecute(conn,"update _temp_upload_system_data usd
                         set reporting_rsf_pfcbl_id = coalesce(ids.rsf_facility_id,ids.rsf_program_id)
                         from p_rsf.rsf_pfcbl_ids ids
@@ -174,17 +188,19 @@ db_add_update_data_system <- function(pool,
                     where usd.for_import_id is NULL
               ) calc
               inner join p_rsf.rsf_pfcbl_ids ids on ids.rsf_pfcbl_id = calc.reporting_rsf_pfcbl_id
-              inner join lateral (select ri.import_id
-                                  from p_rsf.reporting_imports ri
-                                  where ri.import_rsf_pfcbl_id in (ids.rsf_client_id,rsf_facility_id,rsf_program_id)
-                                    and ri.reporting_asof_date <= calc.reporting_asof_date -- LESS THAN means that import its calculating its FUTURE
-                                  order by
-                                    ri.reporting_asof_date desc,  -- same OR most recent date first
-                                    ri.import_id is not distinct from (NULLIF($1::text,'NA')::int) desc,  -- same date and same import first
-                                    ri.import_rsf_pfcbl_id is not distinct from ids.rsf_client_id desc,   -- matches client
-                                    ri.import_rsf_pfcbl_id is not distinct from ids.rsf_facility_id desc, -- matches facility
-                                    ri.import_rsf_pfcbl_id is not distinct from ids.rsf_program_id desc   -- matches program
-                                  limit 1) as imp on true
+             inner join lateral (select ri.import_id
+                                from p_rsf.reporting_imports ri
+                                inner join p_rsf.reporting_templates rt on rt.template_id = ri.template_id
+                                where ri.import_rsf_pfcbl_id in (ids.rsf_client_id,rsf_facility_id,rsf_program_id)
+                                  and ri.reporting_asof_date <= calc.reporting_asof_date -- LESS THAN means that import its calculating its FUTURE
+                                order by
+                                  ri.import_id is not distinct from (NULLIF($1::text,'NA')::int) desc,  -- same date and same import first
+                                  ri.import_rsf_pfcbl_id is not distinct from ids.rsf_facility_id desc, -- matches facility
+                                  ri.import_rsf_pfcbl_id is not distinct from ids.rsf_program_id desc,  -- matches program
+                                  rt.is_client_reporting_template desc, -- if multiple imports uploaded, assign to a reporting template
+                                  ri.reporting_asof_date desc  -- same OR most recent date first
+
+                                limit 1) as imp on true
             )
             update _temp_upload_system_data usd
             set for_import_id = ci.import_id
@@ -288,7 +304,7 @@ db_add_update_data_system <- function(pool,
                 2 as reporting_type, -- 2=Calculated data
                 false as is_reported_cohort,
                 true as is_calculated_cohort,
-                ci.reporting_asof_date as data_asof_date,
+                NULL::date, --USE default, set by trigger ci.reporting_asof_date as data_asof_date,
                 $2::int2 as reporting_calculation_rank
                 from (select distinct
                       usd.for_import_id,

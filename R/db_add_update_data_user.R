@@ -121,7 +121,8 @@ db_add_update_data_user <- function(pool,
   #dbBegin(conn)
   #dbRollback(conn)
   #dbExecute(conn,"drop table _temp_upload_rsf_data")
-  
+  upload_data[,
+              inserted_row_number:=1:.N]
   errors <- NULL
   deleted_rows <- tryCatch({
     
@@ -144,7 +145,7 @@ db_add_update_data_user <- function(pool,
                                                                      reporting_rsf_pfcbl_id int,
                                                                      reporting_cohort_id int default NULL,
                                                                      reporting_segment int default NULL,
-                                                                     inserted_row_number serial not null)
+                                                                     inserted_row_number int default null)
                 ON COMMIT DROP;")
         
         t1 <- Sys.time()      
@@ -157,7 +158,8 @@ db_add_update_data_user <- function(pool,
                                           reporting_asof_date,
                                           data_value,
                                           data_unit,
-                                          data_submitted)])
+                                          data_submitted,
+                                          inserted_row_number)])
         
         #dbExecute(conn,"drop table _temp_upload_rsf_data")
         #x<-dbGetQuery(conn,"select * from _temp_upload_rsf_data")
@@ -294,7 +296,7 @@ db_add_update_data_user <- function(pool,
             set data_submitted = coalesce(urd.data_submitted,p_rsf.rsf_data_value_unit(urd.data_value,urd.data_unit)),
                 data_unit = 'LCU'
             from updates
-            where updates.inserted_row_number = urd.inserted_row_number")
+            where updates.inserted_row_number = urd.inserted_row_number") #nothing inserted yet, so not possible to have NULL inserted_row_number
           
         }
         
@@ -310,6 +312,7 @@ db_add_update_data_user <- function(pool,
           #facility_maximum_risk_amount_USD and facility_maximum_risk_amount_EUR and NOT facility_maximum_risk_amount (governer) but
           #facility's LCU is in USD. Therefore, we want to insert and subscribe to facility_maximum_risk_amount and we want its value to be the
           #reported facility_maximum_risk_amount_USD (the LCU term) and not facility_maximum_risk_amount_EUR
+          ##NOTE: This may generate new inserted_row_number indexes...changed to define and upload row_number instead of rely on serial
           dbExecute(conn,"
           insert into _temp_upload_rsf_data(sequence_rank,
                                             rsf_pfcbl_id,
@@ -382,7 +385,7 @@ db_add_update_data_user <- function(pool,
         has_data <- unlist(dbGetQuery(conn,"
                                       select exists(select true from _temp_upload_rsf_data urd)::bool as has_data"))
           
-        if (has_data==FALSE) { return(c()) }
+        if (has_data==FALSE) { return(c(deletes)) }
       }
         #dbGetQuery(conn,"select count(*) from _temp_upload_rsf_data")
         
@@ -418,7 +421,7 @@ db_add_update_data_user <- function(pool,
             1 as reporting_type, -- 1=User import
             true as is_reported_cohort,
             false as is_calculated_cohort,
-            reporting.reporting_asof_date as data_asof_date,
+            NULL::date, -- USE DEFAULT set by trigger reporting.reporting_asof_date as data_asof_date,
             0 as reporting_calculation_rank
             from reporting
             returning 
@@ -496,7 +499,28 @@ db_add_update_data_user <- function(pool,
           ins.data_unit
           from inserts ins",
           params=list(import_id))
+        
+        #internal triggers on rsf_data_current can prevent data from being pushed from rsf_data (even if it's been uploaded as meaningfully different)
+        #such as for non-periodic data that can cause sequential timeseries values, eg, t1=4, t2.1=7 ... correction upload t2.2=4, will mean total rsf_data
+        #across rsf_data will be 4,7,4 but rsf_data_current will retain only t1=4 and the incorrect data to 7 that is corrected back to the t1 value of 4 will
+        #revert the entire t2 sequence.
+        #Other examples include where a user has manually uploaded calculated data in t1.1=7 and calculator overwrites it to t1.1=4 and then in t2 they're uploading
+        #again t2.1=7, which will be interpreted as the user uploading unchanged data (although this example may also be filtered out in meaningfully_different() but
+        #could also be re-filtered after upload depending on circumstances).
+        #In any case, acquire these values as redundancies and return as deleted rows (ie, not effectively inserted).
+        redundants <- dbGetQuery(conn,"
+                      select inserted_row_number
+                      from _temp_upload_rsf_data urd
+                      where not exists(select true 
+                                       from p_rsf.rsf_data_current rdc
+                                       where rdc.rsf_pfcbl_id = urd.rsf_pfcbl_id
+                                         and rdc.indicator_id = urd.indicator_id
+                                         and rdc.reporting_asof_date = urd.reporting_asof_date)
+                        and urd.inserted_row_number is not null")
+        
+        deletes <- c(deletes,unlist(redundants))
       }
+      
       
       return (deletes)
     }
@@ -537,8 +561,15 @@ db_add_update_data_user <- function(pool,
     }
   }
   
-  upload_data[,inserted:=!(1:.N %in% deleted_rows)]
-  
+  upload_data[,inserted:=TRUE]
+  deleted_rows <- na.omit(deleted_rows) #just in case.
+  if (length(deleted_rows)) {
+    
+    #deleted_rows <- unique(deleted_rows[deleted_rows <= nrow(upload_data)]) #because the upload process may add rows (like entity_reporting or unit_fx_indicator_id referneces)
+    
+    upload_data[deleted_rows,
+                inserted:=FALSE]
+  }
   
   return (upload_data)
   

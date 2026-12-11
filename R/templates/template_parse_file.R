@@ -595,6 +595,7 @@ template_parse_file <- function(pool,
   
   
   
+  
   } else {
 
     
@@ -861,7 +862,7 @@ template_parse_file <- function(pool,
                           	alphabetic_lookup_ratio as data_unit,
                           	(timeofday())::timestamptz as modification_time,
                           	false as is_required,
-                            true as default_subscription,
+                            ncu.data_category = 'global' as default_subscription,
                             ncu.classification
                            from new_currencies ncu
                            returning indicator_id,label_id,data_unit,data_category,indicator_name
@@ -895,11 +896,53 @@ template_parse_file <- function(pool,
                             from new_indicators ni;
                           
                           
+                          
+                            
                                             
                           RAISE INFO 'NEW FX INDICATOR CREATED';
                       end if;
                   
                   END $$;")
+          
+          dbExecute(conn,"
+          insert into p_rsf.rsf_setup_checks_config(rsf_pfcbl_id,
+                                                                    for_indicator_id,
+                                                                    indicator_check_id,
+                                                                    check_formula_id,
+                                                                    rsf_program_id,
+                                                                    rsf_facility_id,
+                                                                    config_auto_resolve,
+                                                                    config_check_class,
+                                                                    config_threshold,
+                                                                    config_comments,
+                                                                    comments_user_id,
+                                                                    config_time)
+                          select 
+                          0 as rsf_pfcbl_id,
+                          ind.indicator_id as for_indicator_id,
+                          ic.indicator_check_id,
+                          NULL::int as check_formula_id,
+                          0 as rsf_program_id,
+                          NULL::int as rsf_facility_id,
+                          false as config_auto_resolve,
+                          'error' as check_class,
+                          0.01 as config_threshold,
+                          'Confirm that FX rate has been updated for this reporting period according to RSA requirement. 
+                          1.5% variance is accepted (Treasury will often accept up to 2% FX fluctuation between IFC and Client FX Sources). 
+                          However, larger variances often imply portfolio risks associated extreme short-term FX fluctuations; or inaccurate FX rate reporting (eg, copy pasting same value from previous period, incorrectly)' as config_comments,
+                          vai.account_id,
+                          now()::timestamptz
+                          from 
+                          p_rsf.indicators ind, 
+                          p_rsf.indicator_checks ic,
+                          p_rsf.view_account_info vai
+                          where ind.data_category = 'facility'
+                            and ind.data_type = 'currency_ratio'
+                            and ic.check_name = 'sys_calculator_vs_reported_calculation'
+                            and vai.is_system_account is true 
+                            and vai.login_name = 'rsfsyscalculator'
+                          on conflict do nothing;          
+          ")
           
           dbGetQuery(conn,"
             select
@@ -1074,12 +1117,19 @@ template_parse_file <- function(pool,
                              skip_empty_rows = T,
                              skip_empty_cols = T)
           
+          #Finds the first row/column where "FLAGID" is found.
           current_flags <- NULL
           if (!empty(flagdf)) {
             for (fcol in 1:ncol(flagdf)) {
               for (frow in 1:nrow(flagdf)) {
                 if (grepl("FLAGID",flagdf[frow,fcol],ignore.case=T)) {
                   current_flags <- flagdf[frow:nrow(flagdf),fcol:ncol(flagdf)]
+                  
+                  #Means user appended additional columns to standard table.
+                  if (anyNA(current_flags[1,]) || any(nchar(current_flags[1,]) <= 3,na.rm=T)) {
+                    newcols <- which(is.na(current_flags[1,]) | nchar(current_flags[1,]) <= 3)
+                    current_flags[1,newcols] <- openxlsx2::int2col(newcols)
+                  }
                   names(current_flags) <- current_flags[1,]
                   current_flags <- current_flags[-1,]
                   break;
@@ -1095,6 +1145,7 @@ template_parse_file <- function(pool,
           #Expected: FLAGID,DATE,NAME,type,class,CHECK,STATUS,MESSAGE,IFC Comments,CLIENT Comments
           
           if (!empty(current_flags)) {
+            
             
             setnames(current_flags,
                      old=names(current_flags),
@@ -1114,8 +1165,10 @@ template_parse_file <- function(pool,
                 current_flags[,
                               client_comments:=""]
               }
+              
               current_flags[,ifc_comments:=as.character(ifc_comments)]
               current_flags[,client_comments:=as.character(client_comments)]
+
               
               current_flags[grepl("N/A",ifc_comments,ignore.case = T) | 
                               grepl("^NA$",ifc_comments,ignore.case = T) | 
@@ -1127,12 +1180,32 @@ template_parse_file <- function(pool,
                               is.na(client_comments),
                             client_comments:=""]
               
-              
               current_flags[,
                             ifc_comments:=trimws(ifc_comments)]
               
               current_flags[,
                             client_comments:=trimws(client_comments)]
+              
+              #means we added it.  3 is the maximum Excel letter code (and unlikely to be a newly created user named column)
+              if (any(nchar(names(current_flags)) <= 3)) {
+                newcomments <- current_flags[,
+                  .(newcomments=paste0(Filter(x=unlist(.SD),f=function(l) { !(is.na(l) | nchar(l)==0) }), collapse=" \n")),
+                  by=.(flagid),
+                  .SDcols = Filter(x=names(current_flags),f=function(l) { nchar(l) <=3 | FALSE })]
+                
+                newcomments <- newcomments[!is.na(newcomments) & nchar(newcomments) > 1]
+                if (!empty(newcomments)) {
+                  newcomments[,newcomments:=paste0("\n[",format_asof_date_label(template$reporting_asof_date),"] ",
+                                                   newcomments)]
+                  current_flags[newcomments,
+                                client_comments:=paste0(client_comments,i.newcomments),
+                                on=.(flagid)]
+                }
+              }
+                
+              
+              
+              
               
               current_flags <- current_flags[nchar(ifc_comments) > 0 | nchar(client_comments) > 0]
               
@@ -1145,7 +1218,7 @@ template_parse_file <- function(pool,
               
               
               current_flags[,evaluation_id:=suppressWarnings(as.numeric(gsub("^.*#(\\d+)$","\\1",flagid)))]
-              current_flags <- current_flags[!is.na(evaluation_id)]
+              #current_flags <- current_flags[!is.na(evaluation_id)]
               
             }
           }
@@ -1158,78 +1231,83 @@ template_parse_file <- function(pool,
                                                       reporting_user_id=reporting_user_id)
             
             if (length(ids_notfound)) {
-              current_flags <- current_flags[evaluation_id %in% ids_notfound]
-              current_flags[,c("indicator_name","check_formula") := tstrsplit(check,":")]
+              current_flags <- current_flags[ids_notfound]
+              #current_flags[,c("indicator_name","check_formula") := tstrsplit(check,":")]
               
-              updateids <- poolWithTransaction(pool,function(conn) {
+              current_flags[,row_id:=1:.N]
+              # conn <- poolCheckout(pool)
+              # dbBegin(conn)
+              # dbRollback(conn)
+              #dbExecute(conn,"drop table _temp_flags")
+              newflags <- poolWithTransaction(pool,function(conn) {
                 
-                dbExecute(conn,"create temp table _temp_flags(evaluation_id int,
-                                                          check_asof_date date,
-                                                          pfcbl_name text,
-                                                          indicator_name text,
-                                                          check_formula text,
-                                                          check_message text)
+                dbExecute(conn,"create temp table _temp_flags(row_id int,
+                                                              pfcbl_name text,
+                                                              rsf_pfcbl_id int)
                           on commit drop")
                 
                 dbAppendTable(conn,
                               name="_temp_flags",
-                              value=current_flags[,.(evaluation_id,
-                                                     check_asof_date=date,
-                                                     pfcbl_name=name,
-                                                     indicator_name,
-                                                     check_formula,
-                                                     check_message=message)])
+                              value=current_flags[,.(row_id,
+                                                     pfcbl_name=name)])
+                
+                dbExecute(conn,"
+                  with ids as (
+                  select tf.row_id,nids.rsf_pfcbl_id 
+                  from _temp_flags tf
+                  inner join lateral (
+                    select nids.rsf_pfcbl_id --,nids.name,nids.pfcbl_name
+                    from p_rsf.rsf_data_current_names_and_ids nids
+                    where exists(select true 
+                                 from p_rsf.rsf_pfcbl_ids ids
+                                 where ids.rsf_pfcbl_id = nids.rsf_pfcbl_id
+                                   and ids.rsf_pf_id = $1::int)
+                    order by 
+                    (tf.pfcbl_name is not distinct from nids.rank_id) desc,  
+                    (tf.pfcbl_name is not distinct from nids.id) desc,
+                    (nids.rank_id is not distinct from (trim(regexp_replace(tf.pfcbl_name,'RANK|#','')))) desc,
+                    (tf.pfcbl_name ~* ('***:' || nids.name)) desc,
+                    (nids.pfcbl_name ~* ('***:' || tf.pfcbl_name)) desc,
+                    (nids.rsf_pfcbl_id is not distinct from $1::int) desc,
+                    nids.pfcbl_category = 'loan' desc,
+                    nids.pfcbl_category = 'borrower' desc
+                    limit 1) as nids on true
+                  ) 
+                  update _temp_flags tf
+                  set rsf_pfcbl_id = ids.rsf_pfcbl_id
+                  from ids
+                  where ids.row_id = tf.row_id",
+                    params=list(template$cohort_pfcbl_id))
                 
                 dbGetQuery(conn,"
-            select 
-              lookup.missing_id,
-              coalesce(rdc.evaluation_id,dca.archive_id) as current_id
-            from (
-              select 
-              tf.evaluation_id as missing_id,
-              nids.rsf_pfcbl_id,
-              ind.indicator_id,
-              tf.check_asof_date,
-              coalesce(icf.indicator_check_id,ic.indicator_check_id) as indicator_check_id,
-              icf.check_formula_id,
-              tf.check_message
-              from _temp_flags tf
-              inner join p_rsf.indicators ind on ind.indicator_name = tf.indicator_name
-              inner join p_rsf.rsf_data_current_names_and_ids nids on nids.pfcbl_name like '%' || tf.pfcbl_name
-              left join p_rsf.indicator_checks ic on ic.check_name = trim(tf.check_formula)                  
-              left join p_rsf.indicator_check_formulas icf on icf.check_formula_title = trim(tf.check_formula)
-            ) lookup
-              left join p_rsf.rsf_data_checks rdc on rdc.rsf_pfcbl_id = lookup.rsf_pfcbl_id
-                                                  and rdc.check_asof_date = lookup.check_asof_date
-                                                  and rdc.indicator_check_id = lookup.indicator_check_id                                                      
-                                                  and rdc.check_formula_id is not distinct from lookup.check_formula_id
-                                                  and rdc.check_message is not distinct from lookup.check_message
-              left join p_rsf.rsf_data_checks_archive dca on dca.rsf_pfcbl_id = lookup.rsf_pfcbl_id
-                                                         and dca.check_asof_date = lookup.check_asof_date
-                                                         and dca.indicator_check_id = lookup.indicator_check_id                                                      
-                                                         and dca.check_formula_id is not distinct from lookup.check_formula_id
-                                                         and dca.check_message is not distinct from lookup.check_message                                                      
-                       
-            ")
+                  select tf.row_id,tf.rsf_pfcbl_id
+                  from _temp_flags tf
+                  where tf.rsf_pfcbl_id is not null")
               })
               
-              setDT(updateids)
-              updateids <- updateids[!is.na(current_id)]
+              setDT(newflags)
               
-              if (!empty(updateids)) {
-                current_flags[updateids,
-                              evaluation_id:=i.current_id,
-                              on=.(evaluation_id=missing_id)]
-                ids_notfound <- db_checks_report_comments(pool=pool,
-                                                          current_flags=current_flags[evaluation_id %in% updateids$current_id],
-                                                          reporting_user_id=reporting_user_id)
-              }
+              newflags <- newflags[current_flags[,.(check_message=paste(trimws(na.omit(unique(c(message,ifc_comments,client_comments)))),collapse=" \n")),
+                                     by=.(row_id)],
+                       on=.(row_id),
+                       nomatch=NULL]
+              
+              newflags[,
+                       check_message:=gsub("^[[:cntrl:][:space:]]+","",check_message)]
+              
+              template$pfcbl_reporting_flags <- rbindlist(list(template$pfcbl_reporting_flags,
+                                                               newflags[,
+                                                                        .(rsf_pfcbl_id,
+                                                                          indicator_id=as.numeric(NA),
+                                                                          reporting_asof_date=template$reporting_asof_date,
+                                                                          check_name="sys_custom_note",
+                                                                          check_message)]))
             }
           }
         }
       }
     }
-    
+     
     #Create a new reporting cohort, user-created cohort will be parent of any subsequent sys-created cohorts
     #must be created first, for this chronology to have an entry for potenitally new rsf_ids yet to be created under a specific reporting cohort
     {

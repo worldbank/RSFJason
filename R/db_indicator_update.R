@@ -18,7 +18,6 @@ db_indicator_update <- function(pool,
   labels <- labels[nchar(label) > 3]
   
   
-  #browser()
   #labels
   #conn <- poolCheckout(pool)
   #dbBegin(conn)
@@ -108,7 +107,7 @@ db_indicator_update <- function(pool,
        indicator_options_group_allows_blanks = NULLIF($8,'NA')::bool,
        indicator_options_group_allows_multiples = NULLIF($9,'NA')::bool,
        is_periodic_or_flow_reporting = coalesce($10::bool,false),
-       default_subscription = coalesce(NULLIF($11::text,'NA')::bool,true)::bool,
+       default_subscription = coalesce(NULLIF($11::text,'NA')::bool,false)::bool,
        modified_by_user_id = $12::text,
        modification_time = (timeofday())::timestamptz,
        unit_fx_method = NULLIF($14,'NA'),

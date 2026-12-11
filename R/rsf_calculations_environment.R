@@ -11,22 +11,25 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
                                                                                mget(ls(envir = pkg_env("digest")),pkg_env("digest")))))
   ),   #RSF
   parent=base_env())
-  
+ 
+  if (is.null(dremio_database_pool)) stop("dremio_database_pool is NULL")
+  if (!is(dremio_database_pool,"Pool")) stop("dremio_database_pool is not a Pool object")
+  if (!isTRUE(pool::dbIsValid(dremio_database_pool))) stop("dremio_database_pool is not valid")
+      
   DREMIO_CONNECTION <- dremio_database_pool
  
-  get_fx_rate <- function(exchange_rate_date=today(),
+  get_fx_rate <- function(exchange_rate_date=lubridate::today(),
                           #Currency code: FROM/TO
                           #Eg, EUR/USD 1.08 -> 1EUR buys 1.08USD 
                           #EG, EUR/USD 1.08 -> 1EUR equals 1.08USD
                           currency_code_ratio="EUR/USD") {
     
-    #if (is.null(dremio) || pool::dbIsValid(dremio)==FALSE) stop("DREMIO Database Pool is invalid, failed to connect or failed to start.  Report error to SYS Admin")
     if (is.null(currency_code_ratio) || is.na(currency_code_ratio)) stop(paste0("Currency code is not specified. Failed to look up exchange rate for NA value"))
     if (!grepl("^[[:alpha:]]{3}/[[:alpha:]]{3}$",currency_code_ratio)) stop(paste0("currency code ratio must be in format of: [to currency code]/[from currency code], eg, 'EUR/USD' or 'XOF/NGN'; received: '",currency_code_ratio,"'"))
     
-    exchange_rate_date <- as.Date(exchange_rate_date)
-    if (!is.Date(exchange_rate_date)) stop("exchange_rate_date must be a valid date")
-    if (exchange_rate_date >= today()) message("Exchange rate data unavilable for future days for ",currency_code_ratio," on ",exchange_rate_date,". Requesting last-available rate from ",today())
+    exchange_rate_date <- as.Date(exchange_rate_date,optional=TRUE)
+    if (is.na(exchange_rate_date)) stop("exchange_rate_date must be a valid date")
+    if (exchange_rate_date >= lubridate::today()) message("Exchange rate data unavilable for future days for ",currency_code_ratio," on ",exchange_rate_date,". Requesting last-available rate from ",lubridate::today())
     
     {  
       currency_code_ratio <- toupper(currency_code_ratio)
@@ -35,7 +38,8 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
       
       if (from_code %in% c('LCU','LCY') || to_code %in% c('LCU','LCY')) stop(paste0("Local Currency Unit is not a valid Currency Code. ",
                                                                                     "Failed to lookup fx rate for ",currency_code_ratio,". ",
-                                                                                    "Ensure LCU base currency is specified for ",as.character(exchange_rate_date)))
+                                                                                    "Ensure LCU base currency is specified for ",
+                                                                                    as.character(exchange_rate_date)))
       fx <- NULL
       
       if (from_code==to_code) {
@@ -120,7 +124,7 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
         } else if (all(unlist(from_failed)==FALSE)) {
           
           stop(paste0("Failed to lookup fx rate for ",
-                      currency_code_ratio,": ",to_code," is not a valid currency code"))
+                      currency_code_ratio,": ",from_code," is not a valid currency code"))
         } else {
           
           stop(paste0("Failed to lookup fx rate for ",
@@ -135,21 +139,14 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
     fx
   }
   
-  
-  assign(x="closeConnections",
+  assign(x="validConnection",
          envir=NEW_CALC_ENV,
          pos=0,
          value=function() {
-           if (!is.null(DREMIO_CONNECTION) && 
-               any(pool::dbIsValid(DREMIO_CONNECTION)==TRUE,
-                   DREMIO_CONNECTION$valid)) {
-             
-             poolClose(DREMIO_CONNECTION)
-             DREMIO_CONNECTION <<- NULL
-             
-           }
+            (!is.null(DREMIO_CONNECTION) && isTRUE(pool::dbIsValid(DREMIO_CONNECTION)))
          })
   
+
   assign(x="indicator_ATTRIBUTES",
          envir=NEW_CALC_ENV,
          pos=0,
@@ -277,18 +274,25 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
          value=function(map_data,
                         mapset_from,
                         mapset_to,
-                        sep=",") {
+                        sep=",",
+                        use.interval=TRUE) {
            mapset_from <- tolower(trimws(strsplit(mapset_from,sep,fixed=T)[[1]]))
            mapset_to <- tolower(trimws(strsplit(mapset_to,sep,fixed=T)[[1]]))
            
            if (length(mapset_from) != length(mapset_to)) stop(paste0("remap must have equal-length sets: FROM={",paste0(mapset_from,collapse=","),
-                                                              "} TO={",
-                                                              paste0(mapset_to,collapse=","),"} (split using sep='",sep,"')"))
+                                                                     "} TO={",
+                                                                     paste0(mapset_to,collapse=","),"} (split using sep='",sep,"')"))
            
            map_data <- tolower(trimws(as.character(map_data)))
-           matches<-match(map_data,mapset_from,nomatch=NA_character_)
-           mapset_to[matches]
+           matches <- match(map_data,mapset_from,nomatch=NA_character_)
            
+           results <- mapset_to[matches]
+           if (isTRUE(use.interval) && anyNA(results)) {
+             if (!anyNA(mapset_from_num <- suppressWarnings(as.numeric(mapset_from))) & !anyNA(map_data_num <- suppressWarnings(as.numeric(map_data)))) {
+               if (is.unsorted(mapset_from_num)==FALSE) results[is.na(results)] <- findInterval(map_data_num,mapset_from_num)[is.na(results)]
+             }
+           }
+           results
          })
   
   assign(x="sum",
@@ -348,11 +352,11 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
     
     assign(x="pmin",
            envir=NEW_CALC_ENV,
-           value=function(...) { stop("pmean function is deprecated in Jason: use 'least()' instead")})
+           value=function(...) { stop("pmin function is deprecated in Jason: use 'least()' instead")})
     
     assign(x="pmax",
            envir=NEW_CALC_ENV,
-           value=function(...) { stop("pmean function is deprecated in Jason: use 'greatest()' instead")})
+           value=function(...) { stop("pmax function is deprecated in Jason: use 'greatest()' instead")})
   }
   
   assign(x="average",
@@ -363,6 +367,11 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
            if (length(unique(sapply(arg,length))) > 1) { 
              stop("All arguments to average must be the same length")
            }
+           
+           if (!all(vapply(arg, is.numeric, logical(1)))) {
+             stop("All arguments to add() must be numeric")
+           }
+           
            arg <- as.data.frame(arg,col.names=paste0("X",1:length(arg)))
            x <- NULL
            if (ncol(arg)==1) x <- (base::mean(x=arg$X1,na.rm=na.rm))
@@ -379,9 +388,15 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
          envir=NEW_CALC_ENV,
          value=function(...,na.rm=TRUE,na.zero=TRUE) {
            arg <- list(...)
-           if (length(unique(sapply(arg,length))) > 1) { 
-             stop("All arguments to average must be the same length")
+           
+           if (length(unique(sapply(arg,length))) > 1) {
+             stop("All arguments to add must be the same length")
            }
+           
+           if (!all(vapply(arg, is.numeric, logical(1)))) {
+             stop("All arguments to add() must be numeric")
+           }
+           
            arg <- as.data.frame(arg,col.names=paste0("X",1:length(arg)))
            
            x <- (base::rowSums(x=arg,na.rm=na.rm))
@@ -427,6 +442,8 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
                         rsf_indicators=NULL
                         )
          {
+           vars <- list(...)
+           
            #setups
            {
              if (length(fill) != 1 &&
@@ -459,7 +476,6 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
            }
            
            
-           vars <- list(...)
            
            #If "values" is specified, no other variables allowed
            #This is a returning clause
@@ -497,7 +513,6 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
            
            if (is.null(by)) stop("by column is required")
     
-        
            #a by variable has been submitted
            #and also other variables whose timelines must be aligned.
            if (length(vars) > 0) {
@@ -629,8 +644,9 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
                                         timeseries.unit,
                                         .direction="down")
                
-               if (is_pf==T) {
-                 if (class(ent$timeseries)=="numeric") {
+               if (isTRUE(is_pf)) {
+                 #if (class(ent$timeseries)=="numeric") {
+                 if (is.numeric(ent$timeseries)) {
                    timelines[is.na(timeseries.reporteddate),
                              timeseries:=0]
                  } else {
@@ -780,7 +796,7 @@ rsf_calculations_initialize_enivonment <- function(dremio_database_pool) {
  
   assign(x="get_IFC_FX_rate",
          envir=NEW_CALC_ENV,
-         value=function(exchange_rate_date=today(),
+         value=function(exchange_rate_date=lubridate::today(),
                         currency_code_ratio="EUR/USD") {
            #print(paste0("get_IFC_FX_rate DISABLED FOR TESTING: Returning 100"))
            #return (100)

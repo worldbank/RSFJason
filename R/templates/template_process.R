@@ -518,9 +518,8 @@ template_process <- function(pool,
         
         
         bad_headers <- bad_headers[,
-                                   .(message=paste0('[IN SHEET ',sheet_name,'] ',
-                                                    ifelse(is.na(indicator_name),"Unknown Header",
-                                                           paste0('"',indicator_name,'"'))," = ",
+                                   .(message=paste0(ifelse(is.na(indicator_name),"Unknown Header",
+                                                           paste0('LABEL [',sheet_name,'] [',indicator_name,']'))," = ",
                                                     paste0(paste0('"',head(data_value,100),'"'),
                                                            collapse=' & '))),
                                    by=.(sheet_name,indicator_name,indicator_id,rsf_pfcbl_id)]
@@ -680,7 +679,7 @@ template_process <- function(pool,
           
           invratios[,
                     message:=paste0("Inverted currency ratio reported {",data_unit," ",data_value,"} ",
-                                    "FX rate auto-corrected to: {",inverted_data_unit," ",data_value,"} ")]
+                                    "FX rate auto-corrected to: {",inverted_data_unit," ",data_value,"} The template needs to be corrected: these currency units are incorrectly inverted (try typing '",data_unit,"' into Google; it will not be close to '",data_value,"'). These units need to be corrected to correctly report if FX should multiple or divide by this rate.")]
           
           template$pfcbl_reporting_flags <- rbindlist(list(template$pfcbl_reporting_flags,
                                                            invratios[,
@@ -794,10 +793,11 @@ template_process <- function(pool,
       
       if (any(template$pfcbl_data$ambiguous > 1)) {
         
-        #template$pfcbl_data[redundancies > 1]
-        template$pfcbl_data[ambiguous>1,duplicate_value:=ifelse(!is.na(data_value) & !is.na(suppressWarnings(as.numeric(data_value))),
-                                                     as.character(round(suppressWarnings(as.numeric(data_value)),CALCULATIONS_ENVIRONMENT$SIG_DIGITS)),
-                                                     data_value)]
+        #template$pfcbl_data[ambiguous > 1]
+        template$pfcbl_data[ambiguous>1,
+          duplicate_value:=ifelse(!is.na(data_value) & !is.na(suppressWarnings(as.numeric(data_value))),
+                                  as.character(round(suppressWarnings(as.numeric(data_value)),CALCULATIONS_ENVIRONMENT$SIG_DIGITS)),
+                                               data_value)]
 
         
         template$pfcbl_data[ambiguous>1 & !is.na(duplicate_value) & !is.na(data_unit),
@@ -883,25 +883,34 @@ template_process <- function(pool,
           ambiguous_data[,indicator_name:=NULL]
           setcolorder(ambiguous_data,
                       neworder=names(template$pfcbl_reporting_flags))
+        
+          template$pfcbl_reporting_flags <- rbindlist(list(template$pfcbl_reporting_flags,
+                                                           ambiguous_data))
+          template$pfcbl_data[,omit:=FALSE]
+          template$pfcbl_data[ambiguous_data,
+                              repeats:=1,
+                              on=.(rsf_pfcbl_id,indicator_id,reporting_asof_date)]
           
-            template$pfcbl_reporting_flags <- rbindlist(list(template$pfcbl_reporting_flags,
-                                                             ambiguous_data))
-            template$pfcbl_data[,omit:=FALSE]
-            template$pfcbl_data[ambiguous_data,
-                                ambiguous:=1,
-                                on=.(rsf_pfcbl_id,indicator_id,reporting_asof_date)]
-            template$pfcbl_data[ambiguous==1,ambiguous:=1:.N,
-                                by=.(rsf_pfcbl_id,indicator_id,reporting_asof_date)]
-            template$pfcbl_data[ambiguous>1,
-                                omit:=TRUE]
-            template$pfcbl_data <- template$pfcbl_data[omit==FALSE]
-            template$pfcbl_data[,omit:=NULL]
+          template$pfcbl_data[!is.na(repeats),
+                              repeats:=1:.N,
+                              by=.(rsf_pfcbl_id,indicator_id,reporting_asof_date)]
+          
+          template$pfcbl_data[repeats>1,
+                              omit:=TRUE]
+          
+          template$pfcbl_data <- template$pfcbl_data[omit==FALSE]
+          template$pfcbl_data[,
+                              `:=`(omit=NULL,
+                                   repeats=NULL)]
         }
+        
         ambiguous_data <- NULL          
         
         template$pfcbl_data[,
                             duplicate_value:=NULL]
       }
+      
+      
       template$pfcbl_data[,ambiguous:=NULL]
       
       template$pfcbl_data <- unique(template$pfcbl_data)
@@ -962,11 +971,18 @@ template_process <- function(pool,
       
       if (any(template$pfcbl_data$n>1,na.rm=T)) {
         
+        #template$pfcbl_data[n>1]
         #Unless it's for identical values.
         #Which happens if template LIST values equal SUMMARY values, which come up as redundancies across different sheets.
+        #sometimes a value might by 100,000 USD and also 100,000 LCU.  Defer to the USD as intentionally set.
         template$pfcbl_data[n>1,
-                    `:=`(x=length(unique(paste0(data_value,"",data_unit))),
-                         i=(1:.N)[order(is.na(data_submitted),is.na(data_unit),is.na(data_value),nchar(data_submitted),nchar(data_value))]),
+                    `:=`(x=length(unique(data_value)) * pmax(length(unique(data_unit[data_unit != "LCU"])),1) ,
+                         i=(1:.N)[order(is.na(data_submitted),
+                                        is.na(data_unit),
+                                        is.na(data_value),
+                                        nchar(data_submitted),
+                                        (!is.na(data_value) & data_value == "LCU"),
+                                        nchar(data_value))]),
                     by=.(rsf_pfcbl_id,
                          indicator_id,
                          reporting_asof_date)]
@@ -987,7 +1003,16 @@ template_process <- function(pool,
                                  reporting_asof_date)]
         
         
-        if (any(template$pfcbl_data$n>1,na.rm=T)) { stop("Template contains duplicated data across different indicators or data sheets that cannot be removed") }
+        if (any(template$pfcbl_data$n>1,na.rm=T)) { 
+          
+          dups <- template$pfcbl_data[n>1]
+          dups[,
+               message:=paste0(indicator_name," on ",reporting_template_row_group,"#",reporting_template_data_rank," equals {",data_value," ",data_unit,"}")]
+          
+          stop(paste0("Template contains duplicated data across different indicators or data sheets that cannot be removed:\n",
+                      paste0(dups$message,collapse="\n"))) 
+        }
+        
         template$pfcbl_data[,n:=NULL]
       }
     
@@ -1057,6 +1082,37 @@ template_process <- function(pool,
                                                    "data_value",
                                                    "data_unit",
                                                    "data_submitted"))
+    }
+  }
+  
+  #Ensure that any stale calculations or checks are processed by a generic/default import_id assignment before triggering changes 
+  #that will be asigned to this one.
+  {
+    
+    if (!empty(template$pfcbl_data)) {
+      debugtime("template_process"," >> Assessing stale calculations and checks")
+      
+      status_message("Calcuating legacy calculations and checks\n")
+      #t2 <- Sys.time()
+      
+      invisible(rsf_program_calculate(pool=pool,
+                                      rsf_indicators=template$rsf_indicators,
+                                      rsf_pf_id=template$reporting_import$import_rsf_pfcbl_id,
+                                      for_import_id=NA,
+                                      maximum_computation_date=min(template$pfcbl_data$reporting_asof_date)-1, #minus one day before earliest reporting here
+                                      status_message = status_message,
+                                      CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT))
+      
+      invisible(rsf_program_check(pool=pool,
+                                  rsf_indicators=template$rsf_indicators,
+                                  rsf_pf_id=template$reporting_import$import_rsf_pfcbl_id,
+                                  for_import_id=NA,
+                                  check_consolidation_threshold=0,
+                                  maximum_computation_date=min(template$pfcbl_data$reporting_asof_date)-1,
+                                  status_message=status_message,
+                                  CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT))
+      
+      #status_message("Completed legacy calculations and checks")
     }
   }
   

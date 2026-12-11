@@ -61,7 +61,7 @@ rsf_calculations_recalculate <- function(pool,
                    DBPOOL %>% rsf_program_calculate(rsf_indicators=rsf_indicators,
                                                     rsf_pf_id=fac$rsf_pf_id,
                                                     for_import_id=NA,
-                                                    reference_asof_date=today(),
+                                                    maximum_computation_date=(ceiling_date(today(),"quarter")-1),
                                                     status_message=progress_status_message,
                                                     CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
                  })

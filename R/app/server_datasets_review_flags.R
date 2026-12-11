@@ -1,7 +1,7 @@
 
 
 INDICATOR_FLAGS_SELECTED_EVALUATION_IDS <- reactiveVal(c())
-
+INDICATOR_FLAGS_SELECTED_SYS_FLAG_STATUS_VIEW <- reactiveVal("regular")
 
 
 SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS <- eventReactive(c(IMPORT_FLAGS_SELECTED_SUMMARY(),
@@ -124,13 +124,19 @@ SERVER_DATASETS_REVIEW_FLAGS_SETUP_CHECK <- eventReactive(c(input$indicator_chec
 
 },ignoreInit=FALSE,ignoreNULL=FALSE)
 
-INDICATOR_FLAGS_SELECTED_SYS_FLAG_STATUS_VIEW <- eventReactive(input$indicator_flags_status, {
+
+
+observeEvent(input$indicator_flags_status, {
   
-  if (input$indicator_flags_status %in% "revert") { "revert" }
-  else { "regular" }
+  set_flag_status <- as.character(input$indicator_flags_status)
+  
+  if (set_flag_status %in% "revert" && !identical(set_flag_status,INDICATOR_FLAGS_SELECTED_SYS_FLAG_STATUS_VIEW())) {
+    INDICATOR_FLAGS_SELECTED_SYS_FLAG_STATUS_VIEW("revert")
+  } else if (!identical("regular",INDICATOR_FLAGS_SELECTED_SYS_FLAG_STATUS_VIEW())) {
+    INDICATOR_FLAGS_SELECTED_SYS_FLAG_STATUS_VIEW("regular")
+  }
   
 })
-
 
 showModal_indicator_check_config <- function(for_rsf_pfcbl_id,
                                              for_indicator_id,
@@ -247,20 +253,28 @@ showModal_indicator_check_config <- function(for_rsf_pfcbl_id,
   setup_ui <- NULL
   if (!empty(setup)) {
     scomments <- setup$subscription_comments
-    if (!isTruthy(scomments)) scomments <- ""
+    if (!isTruthy(scomments)) scomments <- "[no comments for this check: recommend to annotate RSA basis for monitoring/not monitoring this in RSA Setup]"
     
     setup_ui <- tagList(
       fluidRow(style="padding-top:10px;",
         column(9,
-               textAreaInput(inputId="indicator_check_edit_setup__comments",
-                             label=paste0("Setup Comments",
-                                          ifelse(is.na(setup$users_name),"",
-                                                 paste0(" [",setup$users_name,"]"))),
-                             value=scomments,
-                             placeholder="Enter RSA reference or Business Rule for this check")
+               p(paste0("Setup Comments",
+                        ifelse(is.na(setup$users_name),"",
+                               paste0(" [",setup$users_name,"]")))),
+               p(scomments)
+               # textAreaInput(inputId="indicator_check_edit_setup__comments",
+               #               label=paste0("Setup Comments",
+               #                            ifelse(is.na(setup$users_name),"",
+               #                                   paste0(" [",setup$users_name,"]"))),
+               #               value=scomments,
+               #               placeholder="Enter RSA reference or Business Rule for this check")
         ),
         column(3,style="padding-top:24px",
-               uiOutput(outputId="indicator_check_edit_setup__subscription_ui"))))
+               actionButton(inputId="server_datasets_review_flags__view_check_setup_current",
+                            label=paste0("Modify this Check in RSA Setup"),
+                            class="btn-warning btn-sm",
+                            icon=icon("screwdriver-wrench")))))
+               #uiOutput(outputId="indicator_check_edit_setup__subscription_ui"))))
   }
     
 
@@ -864,7 +878,7 @@ observeEvent(input$action_indicator_flags_review, {
   if (!is.na(flag_selected$indicator_formula_id)) {
     indicator_formula_review_ui <- actionButton(inputId="action_review_indicator_flags_audit_indicator",
                                                 label="Audit Calculation",
-                                                class="btn-primary",
+                                                class="btn-secondary btn-sm",
                                                 icon=icon("calculator"))
     
     
@@ -874,7 +888,7 @@ observeEvent(input$action_indicator_flags_review, {
   if (!is.na(flag_selected$check_formula_id)) {
     check_formula_review_ui <- actionButton(inputId="action_review_indicator_flags_audit_check",
                                             label="Audit Check",
-                                            class="btn-primary",
+                                            class="btn-secondary btn-sm",
                                             icon=icon("flag"))
   }
   
@@ -887,7 +901,23 @@ observeEvent(input$action_indicator_flags_review, {
                                              as.numeric(Sys.time()),
                                              ",{priority:'event'})\">",
                                              "Config Flag <i class='far fa-edit'></i></a>")))
-    
+
+    #Except for sys_flag_indicator_not_found, which is quite customized    
+    if (flag_selected$check_name=="sys_flag_indicator_not_found") {
+      check_formula_setup_ui <- div(
+                                  div(actionButton(inputId="action_indicator_flags__setup_not_found",
+                                                   label="Setup 'Not Found' Labels in Template Headers",
+                                                   class="btn-warning btn-sm",
+                                                   icon=icon("screwdriver-wrench"))),
+                                  div(HTML(check_html))
+      )
+      
+      check_html <- NULL
+      check_formula_html <- NULL
+      indicator_setup_ui <- NULL
+      indicator_html <- NULL
+      formula_html <- NULL
+    }
   }
 
   m <- modalDialog(id="view_indicator_flags_review",
@@ -897,28 +927,44 @@ observeEvent(input$action_indicator_flags_review, {
                                      "[upload #",import$import_id,"]")),
                    div(style="max-height:600px;width:100%;overflow-y:auto;",
                        fluidPage(
-                         fluidRow(column(8,style="display:inline-block",
-                                         div(style="display:flex;flex-flow:row nowrap;",
-                                             indicator_setup_ui,
-                                             div(HTML(indicator_html)),
-                                             div(HTML(formula_html))),
-                                         
-                                         div(style="display:flex;flex-flow:row nowrap;",
-                                             check_formula_setup_ui,
-                                             div(HTML(check_html)),
-                                             div(HTML(check_formula_html)))
-                                  ),
-                                  column(4,
-                                         div(style="display:flex;flex-flow:row nowrap;column-gap:15px;",
-                                           actionButton(inputId="action_review_indicator_flags_view_dashboard",
-                                                        label="View in Dashboard",
-                                                        class="btn-primary",
-                                                        icon=icon("eye")),
+                         fluidRow(column(12,
+                                  style="display:flex;flex-flow:row nowrap;align-content:start;",
+                                         div(style="display:flex;flex-flow:column;flex-grow:1;justify-content:start;",
+                                           div(style="display:flex;flex-flow:row nowrap;",
+                                               indicator_setup_ui,
+                                               div(HTML(indicator_html)),
+                                               div(HTML(formula_html))),
                                            
-                                           indicator_formula_review_ui,
+                                           div(style="display:flex;flex-flow:row nowrap;",
+                                               check_formula_setup_ui,
+                                               div(HTML(check_html)),
+                                               div(HTML(check_formula_html))),
+                                         ), 
+                                         div(style="display:flex;flex-flow:column;flex-shrink:1;justify-content:center;align-items:end;padding-right:15px;",
+                                      # ),
+                                      # column(5,
+                                             div(style="display:flex;flex-flow:row nowrap;column-gap:15px;",
+                                                 actionButton(inputId="server_datasets_review_flags__view_check_setup",
+                                                              label=paste0("Setup ",flag_selected$check_type_name," Checks"),
+                                                              class="btn-warning btn-sm",
+                                                              icon=icon("screwdriver-wrench")),
+                                                 
+                                                 actionButton(inputId="action_review_indicator_flags_view_dashboard",
+                                                            label="View Flags in Dashboard",
+                                                            class="btn-primary btn-sm",
+                                                            icon=icon("eye"))
+                                              ),
+                                               
+                                              div(style="display:flex;flex-flow:row nowrap;column-gap:15px;padding-top:5px;",
+                                                 
+                                               indicator_formula_review_ui,
+                                               
+                                               check_formula_review_ui
+                                              )
+                                          
+                                        )
                                            
-                                           check_formula_review_ui
-                                         )
+                                      
                                   )),
                          fluidRow(style="padding-top:10px;",
                                   column(12,
@@ -926,35 +972,39 @@ observeEvent(input$action_indicator_flags_review, {
                                              definition))),
                          
                          fluidRow(style="padding-top:10px;width:100%",
-                                  column(1,
+                                  div(style="display:flex;flex-flow:row nowrap;column-gap:15px;width:100%",
+                                    
+                                    div(style="display:flex;flex-direction: row;flex-wrap:nowrap;flex-shrink:1;width:135px",
                                         selectizeInput(inputId="indicator_flags_status_filter",
                                                        label="Filter",
                                                        choices=c(ALL="None","Active","Resolved","New"),
-                                                       selected=filter_selected)),
-                                  column(7,
-                                         textAreaInput(inputId="indicator_flags_status_message",
-                                                       label="Set Status Message:",
-                                                       width="100%",
-                                                       placeholder=placeholder,
-                                                       rows = 1)
-                                  ),
-                                  column(4,style="display:flex;flex-direction: row;flex-wrap:nowrap",
-                                         div(style='width:190px;white-space:nowrap;justify-content:left;',
-                                             selectizeInput(inputId="indicator_flags_status",
-                                                        label="Set Status To:",
-                                                        choices=status.choices,
-                                                        selected=status.selected,
-                                                        width = "100%")),
-                                         
-                                         div(style='text-align:center;justify-content:right;flex-grow:1',
-                                             radioGroupButtons(
-                                               inputId="indicator_flags_selected",
-                                               label="Auto-Select",
-                                               choices=status_review.choices,
-                                               selected = "new",
-                                               size="xs"))
-                                         )),
-                         
+                                                       selected=filter_selected)
+                                    ),
+                                    
+                                    div(style="display:flex;flex-direction: row;flex-wrap:nowrap;flex-grow:1;",
+                                           textAreaInput(inputId="indicator_flags_status_message",
+                                                         label="Set Status Message:",
+                                                         width="100%",
+                                                         placeholder=placeholder,
+                                                         rows = 1)
+                                    ),
+                                    div(style="display:flex;flex-direction: row;flex-wrap:nowrap;flex-shrink:2",
+                                           div(style='width:190px;white-space:nowrap;justify-content:left;',
+                                               selectizeInput(inputId="indicator_flags_status",
+                                                          label="Set Status To:",
+                                                          choices=status.choices,
+                                                          selected=status.selected,
+                                                          width = "100%")),
+                                           
+                                           div(style='text-align:center;justify-content:right;flex-grow:1;min-width:150px;margin-left:15px;',
+                                               radioGroupButtons(
+                                                 inputId="indicator_flags_selected",
+                                                 label="Auto-Select",
+                                                 choices=status_review.choices,
+                                                 selected = "new",
+                                                 size="xs"))
+                                           )),
+                                  ),                         
                          fluidRow(style="width:100%;border-spacing:5px 2px;border-top:solid black 2px;vertical-align:top;",
                                   column(12,
                                          style="height:100%;",
@@ -975,11 +1025,13 @@ observeEvent(input$action_indicator_flags_review, {
                    size="l")
   
   print(paste0("input$action_indicator_flags_review:observeEvent ",round(as.numeric(Sys.time()-t1,units="secs"),1)," seconds"))
+  INDICATOR_FLAGS_SELECTED_SYS_FLAG_STATUS_VIEW("regular")
   
   showModal(m)
   
 })
 
+#When a checkbox is clicked: add it to INDICATOR_FLAGS_SELECTED_EVALUATION_IDS()
 observeEvent(input$server_datasets_review_flags_selected, {
   evaluation_id <- as.numeric(input$server_datasets_review_flags_selected)
   if (!isTruthy(evaluation_id)) return(NULL)
@@ -991,6 +1043,115 @@ observeEvent(input$server_datasets_review_flags_selected, {
     INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(unique(c(INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(),evaluation_id)))
   }
   #print(INDICATOR_FLAGS_SELECTED_EVALUATION_IDS())
+})
+
+observeEvent(input$action_indicator_flags__setup_not_found, {
+  
+  selected_indicator_flag_id <- as.numeric(input$action_indicator_flags_review)
+  
+  if (!isTruthy(selected_indicator_flag_id) ||
+      !isTruthy(IMPORT_SELECTED())) return(NULL)
+  
+  evaluations <- SERVER_DATASETS_REVIEW_FLAGS_db_EVALUATION_DETAILS(INDICATOR_FLAGS_SELECTED_EVALUATION_IDS())
+  if (empty(evaluations)) {
+    return(showNotification(type="warning",
+                            ui=h3("No evaluations have been selected to view/edit in Template Headears Setup")))
+  }
+
+  headers <- stringr::str_extract_all(evaluations$check_message,
+                                      pattern="\\[([^]]|\\[[^]]*\\])*\\]")
+  evaluations[,template_header_sheet_name:=gsub("^\\[|\\]$|\\*","",sapply(headers,`[[`,1))]
+  evaluations[,template_header:=gsub("^\\[|\\]$|\\*","",sapply(headers,`[[`,2))]
+  
+  #evalu<<-as.data.frame(evaluations)
+  poolWithTransaction(DBPOOL,function(conn) {
+    
+    dbExecute(conn,"create temp table _headers(template_header_sheet_name text,
+                                               template_header text)
+                    on commit drop")
+    
+    dbAppendTable(conn,
+                  name="_headers",
+                  value=unique(evaluations[order(template_header_sheet_name,template_header),
+                                           .(template_header_sheet_name,
+                                             template_header)]))
+    
+    dbExecute(conn,"
+    
+    insert into p_rsf.rsf_setup_template_headers(rsf_pfcbl_id,
+                                                 template_id,
+                                                 rsf_program_id,
+                                                 rsf_facility_id,
+                                                 template_header_sheet_name,
+                                                 template_header,
+                                                 action,
+                                                 comment,
+                                                 created_time,
+                                                 created_by_user_id,
+                                                 created_by_reporting_cohort_id)
+    select
+    ids.rsf_pfcbl_id,
+    $1::int as template_id,
+    ids.rsf_program_id,
+    ids.rsf_facility_id,
+    hr.template_header_sheet_name,
+    hr.template_header,
+    'default' as action,
+    'via Setup Indicator Not Found (Flags Review)',
+    now()::timestamptz as created_time,
+    $2::text as created_by_user_id,
+    NULL::int
+    
+    from _headers hr,p_rsf.rsf_pfcbl_ids ids
+    where ids.rsf_pfcbl_id = $3::int
+      and not exists(select true
+                     from p_rsf.rsf_setup_template_headers sth
+                     where sth.rsf_pfcbl_id = ids.rsf_pfcbl_id
+                       and trim(sth.template_header_full_normalized) = 
+                           trim(public.normalizelabel(concat(hr.template_header_sheet_name,
+                                                        hr.template_header))))
+    on conflict 
+    do nothing",
+    params=list(IMPORT_SELECTED()$template_id,
+                USER_ID(),
+                IMPORT_SELECTED()$import_rsf_pfcbl_id))
+    
+  })
+  
+
+  if (!"tabset_setup_program" %in% input$sidebarMenu)  {
+    updateTabItems(session=session,
+                   inputId="sidebarMenu",
+                   selected="setup")
+  }
+  
+  updateTabsetPanel(session=session,
+                    inputId="tabset_setup_program",
+                    selected="setup_templates")
+  
+  updateSelectizeInput(session=session,
+                       inputId="server_programs__selected_facility",
+                       selected=IMPORT_SELECTED()$import_rsf_pfcbl_id)
+  
+  templates <- RSF_TEMPLATES()
+  if (empty(templates) || !IMPORT_SELECTED()$template_id %in% templates$template_id) {
+    showNotification("You do not have access to any available Templates")
+  } 
+  # 
+  # choices <- c(`None`="",
+  #              setNames(templates$template_id,
+  #                       templates$template_name))
+  # 
+  # updateSelectizeInput(session=session,
+  #                      inputId="ui_setup__template_selected",
+  #                      choices=choices,
+  #                      selected="")
+  
+  updateSelectizeInput(session=session,
+                       inputId="ui_setup__template_selected",
+                       selected=IMPORT_SELECTED()$template_id)
+  
+  removeModal()
 })
 
 #When clicked, navigates to the Setup page and auto-filtered for the selected check.
@@ -1053,9 +1214,7 @@ observeEvent(input$action_indicator_flags__setup_indicator, {
                        inputId="ui_setup__indicator_monitoring_filter",
                        selected="")
   
-  updateSelectizeInput(session=session,
-                       inputId="ui_setup__indicator_category_filter",
-                       selected="")
+  
   
   updateSelectizeInput(session=session,
                        inputId="ui_setup__indicator_search_filter",
@@ -1074,6 +1233,92 @@ observeEvent(input$action_indicator_flags__setup_indicator, {
   updateTabsetPanel(session=session,
                     inputId="tabset_setup_program",
                     selected="setup_indicators")
+  
+  if (!isTRUE(setup_indicator$is_system_indicator) &&
+      setup_indicator$data_category %in% c("program","facility","client")) {
+    
+    updateSelectizeInput(session=session,
+                         inputId="ui_setup__indicator_category_filter",
+                         selected="setup")
+    
+    showNotification(type="message",
+                     duration = 3,
+                     ui=h3("Double-click on 'Setup Value' column to edit value (it will be auto-saved). Double-click on 'Notes' to annotate your update."))
+    
+  }
+  
+  removeModal()
+  
+})
+
+
+observeEvent(input$server_datasets_review_flags__view_check_setup, {
+  
+  selected_indicator_flag_id <- as.numeric(input$action_indicator_flags_review)
+  if (!isTruthy(selected_indicator_flag_id)) return(NULL)
+  
+  selected_indicator_check <- IMPORT_FLAGS_SELECTED_SUMMARY()[indicator_flag_id==selected_indicator_flag_id]
+  if (empty(selected_indicator_check)) return (NULL)
+  
+  if (!"tabset_setup_program" %in% input$sidebarMenu)  {
+    updateTabItems(session=session,
+                   inputId="sidebarMenu",
+                   selected="setup")
+  }
+  
+  updateTabsetPanel(session=session,
+                    inputId="tabset_setup_program",
+                    selected="setup_checks")
+
+  updateSelectizeInput(session=session,
+                       inputId="ui_setup__checks_type_filter",
+                       selected=selected_indicator_check$check_type)
+  
+  updateSelectizeInput(session=session,
+                        inputId="ui_setup__checks_monitoring_filter",
+                        selected="subscribed")
+  
+  updateSelectizeInput(session=session,
+                       inputId="ui_setup__checks_type_filter",
+                       selected=selected_indicator_check$check_type)
+  
+  removeModal()
+  
+})
+
+observeEvent(input$server_datasets_review_flags__view_check_setup_current, {
+  
+  selected_indicator_flag_id <- as.numeric(input$action_indicator_flags_review)
+  if (!isTruthy(selected_indicator_flag_id)) return(NULL)
+  
+  selected_indicator_check <- IMPORT_FLAGS_SELECTED_SUMMARY()[indicator_flag_id==selected_indicator_flag_id]
+  if (empty(selected_indicator_check)) return (NULL)
+  
+  if (!"tabset_setup_program" %in% input$sidebarMenu)  {
+    updateTabItems(session=session,
+                   inputId="sidebarMenu",
+                   selected="setup")
+  }
+  
+  updateTabsetPanel(session=session,
+                    inputId="tabset_setup_program",
+                    selected="setup_checks")
+  
+  updateSelectizeInput(session=session,
+                       inputId="ui_setup__checks_type_filter",
+                       selected="")
+  
+  updateSelectizeInput(session=session,
+                       inputId="ui_setup__checks_monitoring_filter",
+                       selected="")
+  
+  updateSelectizeInput(session=session,
+                       inputId="ui_setup__checks_type_filter",
+                       selected="")
+
+  updateTextInput(session=session,
+                       inputId="ui_setup__checks_search_filter",
+                       value=selected_indicator_check$check_formula_title)
   
   removeModal()
   
@@ -1281,7 +1526,7 @@ observeEvent(input$action_indicator_flags_review_save, {
       DBPOOL %>% rsf_program_calculate(rsf_indicators=RSF_INDICATORS(),
                                        rsf_pf_id=import$import_rsf_pfcbl_id,
                                        for_import_id=import$import_id,
-                                       reference_asof_date=import$reporting_asof_date,
+                                       maximum_computation_date=import$reporting_asof_date,
                                        status_message=progress_status_message,
                                        CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT)
     })
@@ -1313,7 +1558,7 @@ observeEvent(input$action_indicator_flags_review_save, {
                                    rsf_pf_id=import$import_rsf_pfcbl_id,
                                    for_import_id=import$import_id,
                                    check_consolidation_threshold=NA,
-                                   reference_asof_date=import$reporting_asof_date,
+                                   maximum_computation_date=import$reporting_asof_date,
                                    CALCULATIONS_ENVIRONMENT=CALCULATIONS_ENVIRONMENT,
                                    status_message=progress_status_message)
     })
@@ -1420,69 +1665,56 @@ observeEvent(input$action_indicator_flags_review_cancel, {
   removeModal()
 })
 
-output$indicator_check_edit_setup__subscription_ui <- renderUI({
-  
-  #action_number <- as.numeric(input$indicator_check_edit_setup__action_submit) #force update on submit.
-  #if (empty(IMPORT_FLAGS_SELECTED_SUMMARY())) return (NULL)
-  
-  #config_indicator_flag <- IMPORT_FLAGS_SELECTED_SUMMARY()[indicator_flag_id== as.numeric(input$action_indicator_flags_review)][!is.na(check_formula_id)]
-  setup_check <- SERVER_DATASETS_REVIEW_FLAGS_SETUP_CHECK()
-  
-  # if (empty(config_indicator_flag)) {    
-  #   return (NULL)
-  # }
-  
-  # setup_check <- DBPOOL %>% dbGetQuery("
-  #   select
-  #     scs.is_subscribed::bool
-  #   from p_rsf.view_rsf_setup_check_subscriptions scs
-  #   where scs.rsf_pfcbl_id = $1::int
-  #     and scs.check_formula_id = $2::int",
-  # params=list(IMPORT_SELECTED()$import_rsf_pfcbl_id,
-  #             config_indicator_flag$check_formula_id))                 
-  
-  #setup_check <- SERVER_DATASETS_REVIEW_FLAGS_SETUP_CHECK()
-  
-  label <- ""
-  class <- ""
-  if (setup_check$is_subscribed==TRUE) {
-    label <- "Stop Checking Flag"
-    class <- "btn-primary btn-danger"
-  } else if (setup_check$is_subscribed==FALSE) {
-    label <- "Start Checking Flag"
-    class <- "btn-primary btn-success"
-  }
-  
-  actionButton(inputId="indicator_check_edit_setup__action_submit",
-               label=label,
-               class=class)
-})
+# output$indicator_check_edit_setup__subscription_ui <- renderUI({
+#   
+#   #action_number <- as.numeric(input$indicator_check_edit_setup__action_submit) #force update on submit.
+#   #if (empty(IMPORT_FLAGS_SELECTED_SUMMARY())) return (NULL)
+#   
+#   #config_indicator_flag <- IMPORT_FLAGS_SELECTED_SUMMARY()[indicator_flag_id== as.numeric(input$action_indicator_flags_review)][!is.na(check_formula_id)]
+#   setup_check <- SERVER_DATASETS_REVIEW_FLAGS_SETUP_CHECK()
+#   
+#   # if (empty(config_indicator_flag)) {    
+#   #   return (NULL)
+#   # }
+#   
+#   # setup_check <- DBPOOL %>% dbGetQuery("
+#   #   select
+#   #     scs.is_subscribed::bool
+#   #   from p_rsf.view_rsf_setup_check_subscriptions scs
+#   #   where scs.rsf_pfcbl_id = $1::int
+#   #     and scs.check_formula_id = $2::int",
+#   # params=list(IMPORT_SELECTED()$import_rsf_pfcbl_id,
+#   #             config_indicator_flag$check_formula_id))                 
+#   
+#   #setup_check <- SERVER_DATASETS_REVIEW_FLAGS_SETUP_CHECK()
+#   
+#   label <- ""
+#   class <- ""
+#   if (setup_check$is_subscribed==TRUE) {
+#     label <- "Stop Checking Flag"
+#     class <- "btn-primary btn-danger"
+#   } else if (setup_check$is_subscribed==FALSE) {
+#     label <- "Start Checking Flag"
+#     class <- "btn-primary btn-success"
+#   }
+#   
+#   actionButton(inputId="indicator_check_edit_setup__action_submit",
+#                label=label,
+#                class=class)
+# })
 
-output$server_datasets_review_flags_dataset <- DT::renderDataTable({
-  
-  selected_flag_evaluations <- SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS()
-  evaluations <- SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS()[,.(evaluation_id,check_class,check_status,rsf_pfcbl_id)]
+#So far we only have evaluation_ids (so that large text comments/check messages aren't downloaded without need)
+SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS_DETAILS <- eventReactive(SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS(), {
   
   
+  evaluations <- SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS()
+  INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(c())
   
-  if (empty(evaluations)) {
-    INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(c())
-    return (DT::datatable(data.frame(Error="This selection has no flags to display"),
-                          rownames=FALSE,
-                          fillContainer = TRUE,
-                          options=list(
-                            dom="t",
-                            autoWidth=TRUE,
-                            paging=FALSE
-                          )))
-  }
+  if (empty(evaluations)) return (NULL)
   
-  data_flags_view <- INDICATOR_FLAGS_SELECTED_SYS_FLAG_STATUS_VIEW()
-  
-  indicator_flags_status_filter <- req(input$indicator_flags_status_filter)
-  indicator_flags_selected <- input$indicator_flags_selected
-  
-  
+  evaluations <- evaluations[,
+                             .(evaluation_id,check_class,check_status,rsf_pfcbl_id,check_is_system,check_name)]
+
   cohort_flag_details <- SERVER_DATASETS_REVIEW_FLAGS_db_EVALUATION_DETAILS(evaluations$evaluation_id)
   
   
@@ -1490,25 +1722,36 @@ output$server_datasets_review_flags_dataset <- DT::renderDataTable({
                              on=.(evaluation_id),
                              nomatch=NULL]
   
-  if (indicator_flags_status_filter %in% c("Active","Resolved","New")) {
-    
-    if (indicator_flags_status_filter=="Active") {
-      evaluations <- evaluations[check_status=="active"]
-    } else if (indicator_flags_status_filter=="Resolved") {
-      evaluations <- evaluations[check_status=="resolved"]
-    } else if (indicator_flags_status_filter=="New") {
-      evaluations <- evaluations[is_new_status==TRUE]
-    }
-  }
+  return (evaluations)
+})
+
+SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS_DETAILS_SELECTED <- eventReactive(list(SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS_DETAILS(),
+                                                                                              input$indicator_flags_selected), {
+
+  INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(c())                                                                                                
+  evaluations <- SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS_DETAILS()
+  
+  if (empty(evaluations)) return (NULL)
+  
+  
+  indicator_flags_selected <- req(input$indicator_flags_selected)
+
+  #evaluations[,selected:=FALSE]
   
   if (any(indicator_flags_selected=="all",na.rm=T)) {
-    evaluations[,selected:=TRUE]
-  
+    #evaluations[,selected:=TRUE]
+    INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(unique(evaluations$evaluation_id)) 
+    
   } else if (any(indicator_flags_selected=="none",na.rm=T)) { 
-    evaluations[,selected:=FALSE]
+    #evaluations[,selected:=FALSE]
+    INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(c())                                                                                                
+    
   } else {
-    evaluations[,selected := is_new_status]
+    #evaluations[,selected := is_new_status]
+    INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(unique(evaluations[is_new_status==TRUE,evaluation_id]))
+    
   }
+  
   evaluations[nchar(check_reporting_comment)==0,
               check_reporting_comment:=as.character(NA)]
   
@@ -1530,27 +1773,84 @@ output$server_datasets_review_flags_dataset <- DT::renderDataTable({
                                                  "<b>[CLIENT Comment]</b> ",check_reporting_comment),
                                           default="{MISSING}")]
   
-  evaluations[,gsub("[[:cntrl:]]+","<br>",check_status_comment)]
+  evaluations[,check_status_comment:=gsub("[[:cntrl:]]","<br>",check_status_comment)]
+  evaluations[,check_message:=gsub("[[:cntrl:]]","<br>",check_message)]
+      
+ 
+  
+  return (evaluations)
+  
+}) 
+
+
+SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS_DETAILS_FILTERED <- eventReactive(list(SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS_DETAILS_SELECTED(),
+                                                                                              input$indicator_flags_status_filter), {
+  
+  evaluations <- SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS_DETAILS_SELECTED()
+  
+  if (empty(evaluations)) return (NULL)
+  
+  indicator_flags_status_filter <- req(input$indicator_flags_status_filter)
+  if (indicator_flags_status_filter %in% c("Active","Resolved","New")) {
+    
+    if (indicator_flags_status_filter=="Active") {
+      evaluations <- evaluations[check_status=="active"]
+    } else if (indicator_flags_status_filter=="Resolved") {
+      evaluations <- evaluations[check_status=="resolved"]
+    } else if (indicator_flags_status_filter=="New") {
+      evaluations <- evaluations[is_new_status==TRUE]
+    }
+  }
+  
+  INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(intersect(INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(),
+                                                    evaluations$evaluation_id)) 
+  
+  return (evaluations)
+  
+})
+
+output$server_datasets_review_flags_dataset <- DT::renderDataTable({
+  
+
+  evaluations <- SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS_DETAILS_FILTERED() #SERVER_DATASETS_REVIEW_FLAGS_SELECTED_FLAG_EVALUATIONS()[,.(evaluation_id,check_class,check_status,rsf_pfcbl_id)]
+  
+  if (empty(evaluations)) {
+    #INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(c())
+    return (DT::datatable(data.frame(Error="This selection has no flags to display"),
+                          rownames=FALSE,
+                          fillContainer = TRUE,
+                          options=list(
+                            dom="t",
+                            autoWidth=TRUE,
+                            paging=FALSE
+                          )))
+  }
+  
+  selected_evaluation_ids <- isolate({ INDICATOR_FLAGS_SELECTED_EVALUATION_IDS() }) #we don't want to refresh on selection  
   
   evaluations[,
               apply_html:=paste0("<input type='checkbox' name='apply_flag_actions' id='",paste0("flag_",evaluation_id),"' value=",evaluation_id," onmousedown='event.stopPropagation();' ",
-                                 ifelse(selected==TRUE, #"NEW" flags are those who've never had a comment will be auto-selected, else not.
+                                 ifelse((evaluation_id %in% selected_evaluation_ids), #"NEW" flags are those who've never had a comment will be auto-selected, else not.
                                         "checked=true ",
                                         ""),
                                  "onclick='Shiny.setInputValue(\"server_datasets_review_flags_selected\",",evaluation_id,",{priority:\"event\"})' />")]
+  
+  data_flags_view <- INDICATOR_FLAGS_SELECTED_SYS_FLAG_STATUS_VIEW() #We DO want to re-draw the table each menu select. This will affect column names
+  
   
   defs <- list(list(className = 'dt-left', targets = c(0,1,2,3,4,5)),  #Zero-based targets
                list(className = 'dt-center', targets = c(6)))
   
 
-  if (any(selected_flag_evaluations$check_is_system,na.rm=T)) {
+  if (any(evaluations$check_is_system,na.rm=T)) {
     
-    selected_check_name <- unique(selected_flag_evaluations$check_name)
+    selected_check_name <- unique(evaluations$check_name)
     
     if (length(selected_check_name)==1) {
       
       if (selected_check_name=="sys_facility_missing_term") {
-        evaluations$check_message
+        
+        #matches check_messages where the check_name and check_formula_title appear in the message
         evaluations[,evaluation_index:=1:.N]
         matches <- rbindlist(mapply(function(cn,ct,id) {
           mtch <- base::intersect(grep(cn,evaluations$check_message),
@@ -1568,21 +1868,46 @@ output$server_datasets_review_flags_dataset <- DT::renderDataTable({
                   by=.(check_formula_id)]
           evaluations[matches,
                       check_message:=paste0("<div>",
-                                            check_message," ",
-                                            
-                                            paste("<a href='#' ",
+                                            check_message,". If this check is ",
+                                            paste(fifelse(test=(check_status=='active'),
+                                                          yes="NOT APPLICABLE",
+                                                          no="EXPECTED"),
+                                                  " for ",SELECTED_PF_NAME(),
+                                                  "Click here to <a href='#' ",
                                                   " onclick=\"Shiny.setInputValue('action_indicator_flags__setup_check_subscription','",
                                                   paste0(evaluation_id,"-",rsf_pfcbl_id,"-",i.check_formula_id),
                                                   "',{priority:'event'})\">",
-                                                  "toggle check subscription <i class='fa-solid fa-arrows-rotate'></i></a>"),
+                                                  fifelse(test=(check_status=='active'),
+                                                          yes="STOP, Discontinue & Remove this check",
+                                                          no="Re-START running this check"),
+                                                  "<i class='fa-solid fa-arrows-rotate'></i></a>"),
                                             "</div>"),
                       on=.(evaluation_index)]
+        }
+
+        matches <- NULL
+        matches <- grep("Enter value for|Edit Term",evaluations$check_message,ignore.case=T)
+                               
+        if (length(matches)) {
+          
+       
+          evaluations[matches,
+                      check_message:=gsub("Enter value for|Edit Term",
+                                          
+                                          
+                                          paste("<a href='#' ",
+                                                " onclick=\"Shiny.setInputValue('action_indicator_flags__setup_indicator',",
+                                                as.numeric(Sys.time()),
+                                                ",{priority:'event'})\">",
+                                                "Edit Term <i class='fa-solid fa-screwdriver-wrench'></i></a>"),
+                                          check_message,
+                                          ignore.case=T)]
         }
       }
     }
   }
   
-  INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(unique(evaluations[selected==TRUE,evaluation_id])) #Refresh for new review
+  
   
   if (data_flags_view %in% "revert") {
     
@@ -1600,8 +1925,12 @@ output$server_datasets_review_flags_dataset <- DT::renderDataTable({
                                   `Reported By`=sapply(users_name,format_name_abbreviation),
                                   Revert=apply_html)]
     
+    #Just in case the join loses something that's checked, remove it so it won't secretly save.
+    INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(intersect(INDICATOR_FLAGS_SELECTED_EVALUATION_IDS(),
+                                                      evaluations$evaluation_id)) 
   
   } else {
+    
     evaluations <- evaluations[,.(SYSID=paste0(rsf_pfcbl_id,":",evaluation_id),
                                   NAME=entity_name,
                                   Message=check_message,

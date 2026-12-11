@@ -2,8 +2,11 @@
 SERVER_DASHBOARD_EDIT_COLUMN_IS_EDITABLE <- function(col_name,
                                                      query_data=SERVER_DASHBOARD_CURRENT_QUERY(),
                                                      query_indicators=SERVER_DASHBOARD_SELECTED_INDICATORS()) {
+
+  #if (any(sapply(SERVER_DASHBOARD_SELECTED_INDICATORS()$indicator_name,grepl,col_name),na.rm=T)) return ("DATA")
   
-  if (col_name %in% SERVER_DASHBOARD_SELECTED_INDICATORS()$indicator_name) return ("DATA")
+  #to remove @LCU columns
+  if (gsub("@[A-Za-z]+","",col_name) %in% SERVER_DASHBOARD_SELECTED_INDICATORS()$indicator_name) return ("DATA")
   else if (grepl("^[[:digit:]]{4}Q[[:digit:]]{1}-[[:alpha:]]{3}$|^[[:digit:]]{4}-[[:digit:]]{2}-[[:digit:]]{2}$",col_name)) return ("DATE")
   else if (col_name %in% query_data$RSFNAME) return ("NAME")
   else return (as.character(NA))
@@ -14,53 +17,53 @@ SERVER_DASHBOARD_EDIT_NEW_DATA <- reactiveVal(NULL)
 
 SERVER_DASHBOARD_EDIT_CELL_INFO <- reactiveVal("")
 
-SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE <- reactiveVal(as.character(NA))
+#SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE <- reactiveVal(as.character(NA))
 
-observeEvent(input$server_dashboard_edit_timeline, {
-  
-  timeline <- as.logical(input$server_dashboard_edit_timeline)
-  
-  updateTextInput(session=session,
-                  inputId="server_dashboard_edit_timeline_select_year",
-                  value="")
-  
-  updateSelectizeInput(session=session,
-                       inputId="server_dashboard_edit_timeline_select_quarter",
-                       selected = "")
-  SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE(as.character(NA))
-  
-  if (timeline %in% TRUE) {
-    shinyjs::show(id="server_dashboard_edit_timeline_select_UI")
-  } else {
-    shinyjs::hide(id="server_dashboard_edit_timeline_select_UI")
-  }
-})
+# observeEvent(input$server_dashboard_edit_timeline, {
+#   
+#   timeline <- as.logical(input$server_dashboard_edit_timeline)
+#   
+#   updateTextInput(session=session,
+#                   inputId="server_dashboard_edit_timeline_select_year",
+#                   value="")
+#   
+#   updateSelectizeInput(session=session,
+#                        inputId="server_dashboard_edit_timeline_select_quarter",
+#                        selected = "")
+#   #SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE(as.character(NA))
+#   
+#   if (timeline %in% TRUE) {
+#     shinyjs::show(id="server_dashboard_edit_timeline_select_UI")
+#   } else {
+#     shinyjs::hide(id="server_dashboard_edit_timeline_select_UI")
+#   }
+# })
 
-observeEvent(c(input$server_dashboard_edit_timeline_select_year,
-               input$server_dashboard_edit_timeline_select_quarter), {
-
-  selected_year <- input$server_dashboard_edit_timeline_select_year
-  selected_quarter <- input$server_dashboard_edit_timeline_select_quarter
-  
-  timeline <- as.logical(input$server_dashboard_edit_timeline) 
-  
-  if (!timeline %in% TRUE) {
-    SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE(as.character(NA))  
-    return (NULL)
-  }
-  
-  if (!isTruthy(selected_year)) selected_year <- year(today())
-  
-  timeline_date <- suppressWarnings(
-                    lubridate::yq(
-                      paste0(selected_year,selected_quarter)))
-  
-  if (anyNA(timeline_date)) {
-    SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE(as.character(NA))  
-  } else {
-    SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE(lubridate::ceiling_date(timeline_date,unit="quarter")-1)
-  }
-})
+# observeEvent(c(input$server_dashboard_edit_timeline_select_year,
+#                input$server_dashboard_edit_timeline_select_quarter), {
+# 
+#   selected_year <- input$server_dashboard_edit_timeline_select_year
+#   selected_quarter <- input$server_dashboard_edit_timeline_select_quarter
+#   
+#   timeline <- as.logical(input$server_dashboard_edit_timeline) 
+#   
+#   if (!timeline %in% TRUE) {
+#     SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE(as.character(NA))  
+#     return (NULL)
+#   }
+#   
+#   if (!isTruthy(selected_year)) selected_year <- year(today())
+#   
+#   timeline_date <- suppressWarnings(
+#                     lubridate::yq(
+#                       paste0(selected_year,selected_quarter)))
+#   
+#   if (anyNA(timeline_date)) {
+#     SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE(as.character(NA))  
+#   } else {
+#     SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE(lubridate::ceiling_date(timeline_date,unit="quarter")-1)
+#   }
+# })
 
 observeEvent(input$action_server_dashboard__edit, {
   
@@ -83,7 +86,7 @@ observeEvent(input$action_server_dashboard__edit, {
   
   {
     #reset editing parameters
-    SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE(as.character(NA))    
+    #SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE(as.character(NA))    
     SERVER_DASHBOARD_EDIT_NEW_DATA(NULL)
     
     default_filename <- SERVER_DASHBOARD_DOWNLOAD_FILENAME()
@@ -99,44 +102,45 @@ observeEvent(input$action_server_dashboard__edit, {
     #Else errors will inevitably creep in if currency and its unit are separated into different columns and edits require editing two columns
     if (!SERVER_DASHBOARD_RUN_OPTIONS$fx_concatenate_LCU %in% TRUE) {
       SERVER_DASHBOARD_RUN_OPTIONS$fx_concatenate_LCU <- TRUE
-      SERVER_DASHBOARD_REFRESH(SERVER_DASHBOARD_REFRESH()+1)
+      
     }
     
-    reporting_asof_date <- SERVER_DASHBOARD_RUN_ASOF_DATES()
-    if (length(reporting_asof_date) != 1) {
-      removeModal()
-      return(showNotification(type="error",
-                              ui=h2("An error has occured. One (and only one) reporting date may be seleted for editing.  Currently selected: ",
-                                    paste0(reporting_asof_date,collapse=" & "))))
-    }
-    timeline_choices <- c(paste0("I want to modify existing data (edit what is currently displayed)"),  #FALSE
-                          "I want to insert new data for a specific reporting date")                    #TRUE
+    # reporting_asof_date <- SERVER_DASHBOARD_RUN_ASOF_DATES()
+    # if (length(reporting_asof_date) != 1) {
+    #   removeModal()
+    #   return(showNotification(type="error",
+    #                           ui=h2("An error has occured. One (and only one) reporting date may be seleted for editing.  Currently selected: ",
+    #                                 paste0(reporting_asof_date,collapse=" & "))))
+    # }
+    # timeline_choices <- c(paste0("I want to modify existing data (edit what is currently displayed)"),  #FALSE
+    #                       "I want to insert new data for a specific reporting date")                    #TRUE
+    # 
+    # timeline_choices <- setNames(c(FALSE,TRUE),
+    #                              timeline_choices)
+    # 
+    # timeline_selection <- fluidRow(id="server_dashboard_edit_timeline_select_UI",
+    #                                column(3,
+    #                                       textInput(inputId="server_dashboard_edit_timeline_select_year",
+    #                                                 label="Calendar Year",
+    #                                                 value="",
+    #                                                 placeholder=year(today()))),
+    #                                column(2,
+    #                                       selectizeInput(inputId="server_dashboard_edit_timeline_select_quarter",
+    #                                                      label="Quarter",
+    #                                                      choices=c("Q1","Q2","Q3","Q4"),
+    #                                                      selected="")))
     
-    timeline_choices <- setNames(c(FALSE,TRUE),
-                                 timeline_choices)
-    
-    timeline_selection <- fluidRow(id="server_dashboard_edit_timeline_select_UI",
-                                   column(3,
-                                          textInput(inputId="server_dashboard_edit_timeline_select_year",
-                                                    label="Calendar Year",
-                                                    value="",
-                                                    placeholder=year(today()))),
-                                   column(2,
-                                          selectizeInput(inputId="server_dashboard_edit_timeline_select_quarter",
-                                                         label="Quarter",
-                                                         choices=c("Q1","Q2","Q3","Q4"),
-                                                         selected="")))
     m <- modalDialog(id="server_dashboard_edit_modal",
                      div(style="background-color:white;padding:5px;overflow-y:auto;height:400px;",
                          panel(
                            fluidPage(
-                             fluidRow(column(12,
-                                             radioButtons(inputId="server_dashboard_edit_timeline",
-                                                          label=NULL,
-                                                          width="100%",
-                                                          choices=timeline_choices,
-                                                          selected=FALSE))),
-                             hidden(timeline_selection),
+                             # fluidRow(column(12,
+                             #                 radioButtons(inputId="server_dashboard_edit_timeline",
+                             #                              label=NULL,
+                             #                              width="100%",
+                             #                              choices=timeline_choices,
+                             #                              selected=FALSE))),
+                             # hidden(timeline_selection),
                              
                              fluidRow(column(12,
                                              textInput(inputId="server_dashboard_edit_filename",
@@ -173,22 +177,22 @@ observeEvent(input$server_dashboard_edit_modal_begin, {
   if (SERVER_DASHBOARD_EDIT_STATUS() %in% TRUE) return (showNotification(type="error",
                                                                          ui=h2("You are already editing and cannot begin a new editing session.")))
   
-  timeline <- as.logical(input$server_dashboard_edit_timeline) 
+  #timeline <- as.logical(input$server_dashboard_edit_timeline) 
   
-  reporting_date <- NULL
-  if (timeline %in% TRUE) {
-    reporting_date <- ymd(SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE())
-    
-    if (anyNA(reporting_date)) return (showNotification(type="error",
-                                                        ui=h2("Please enter a valid timeline 4-digit Year and Quarter.")))
-  } else {
-    reporting_date <- SERVER_DASHBOARD_RUN_ASOF_DATES()
-  }
-  
-  if (anyNA(reporting_date) ||
-      length(reporting_date) != 1) return (showNotification(type="error",
-                                           ui=h2("Please ensure dashboard data has selected one (and only one) reporting date")))
-  
+  # reporting_date <- NULL
+  # if (timeline %in% TRUE) {
+  #   reporting_date <- ymd(SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE())
+  #   
+  #   if (anyNA(reporting_date)) return (showNotification(type="error",
+  #                                                       ui=h2("Please enter a valid timeline 4-digit Year and Quarter.")))
+  # } else {
+  #   reporting_date <- SERVER_DASHBOARD_RUN_ASOF_DATES()
+  # }
+  # 
+  # if (anyNA(reporting_date) ||
+  #     length(reporting_date) != 1) return (showNotification(type="error",
+  #                                          ui=h2("Please ensure dashboard data has selected one (and only one) reporting date")))
+  # 
 
   if (empty(SERVER_DASHBOARD_CURRENT_QUERY())) return (showNotification(type="error",
                                                                         ui=h2("Dashboard data is empty and nothing is available to edit.")))
@@ -212,6 +216,9 @@ observeEvent(input$server_dashboard_edit_modal_begin, {
                           h3("When done, remember to Save & Close (green button, upper-right).  Otherwise, edits will be discarded.")))
   removeModal()
   SERVER_DASHBOARD_EDIT_STATUS(TRUE)
+  SERVER_DASHBOARD_DO_AUTORUN(TRUE)
+  SERVER_DASHBOARD_RUN_OPTIONS$format_unchanged <- "empty"
+  SERVER_DASHBOARD_REFRESH(SERVER_DASHBOARD_REFRESH()+1)
   
 })
 
@@ -253,13 +260,15 @@ observeEvent(input$server_dashboard__browser_cell_edit, {
     
     if (!isTruthy(clicked_cell) || length(clicked_cell) == 0) return (NULL)
     
-    clicked_data_id <- SERVER_DASHBOARD_RENDER_DISPLAY(view="id")[clicked_cell$row,clicked_cell$col+1,with=F]
-
-    
-    if (is.na(SERVER_DASHBOARD_EDIT_COLUMN_IS_EDITABLE(names(clicked_data_id)))) {
+    clicked_data <- as.data.frame(SERVER_DASHBOARD_RENDER_DISPLAY(view="id"))
+    clicked_data_id <- clicked_data[clicked_cell$row,clicked_cell$col+1]
+    clicked_reporting_asof_date <- clicked_data[clicked_cell$row,"REPORTING_asof_date"]
+    clicked_colname <- names(clicked_data)[clicked_cell$col+1]
+    if (is.na(SERVER_DASHBOARD_EDIT_COLUMN_IS_EDITABLE(clicked_colname))) {
       return (showNotification(type="error",
                                ui=h3("This cell cannot be edited")))
     }
+    
     #If the column clicked is a valid indicator name, then indicators are in the columns
     #else, indicator will be in a column named INDICATORS at the specified ROW: note that because of PIVOT settings, the indicator_name may NOT always be
     #within the clicked row of the INDICATORS column.  Therefore, matching column names will be more reliable.
@@ -273,7 +282,7 @@ observeEvent(input$server_dashboard__browser_cell_edit, {
     
     #However, all of these heuristics are only necessary in the case that clicked_data_id is NA (meaning nothing ever reported for the cell)
 
-    cell_data_id <- as.numeric(unlist(clicked_data_id))
+    cell_data_id <- suppressWarnings(as.numeric(unlist(clicked_data_id)))
     if (!is.na(cell_data_id)) {
       cell_info <- DBPOOL %>% dbGetQuery("
       select 
@@ -293,9 +302,9 @@ observeEvent(input$server_dashboard__browser_cell_edit, {
       
       cell_info[,data_value:=clicked_cell$value]
       
-      if (!is.na(SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE())) {
-        cell_info[,reporting_asof_date:=ymd(SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE())]
-      }
+      # if (!is.na(SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE())) {
+      #   cell_info[,reporting_asof_date:=ymd(SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE())]
+      # }
       
       SERVER_DASHBOARD_EDIT_NEW_DATA(rbindlist(list(SERVER_DASHBOARD_EDIT_NEW_DATA(),
                                                      cell_info[,.(rsf_pfcbl_id,
@@ -304,14 +313,15 @@ observeEvent(input$server_dashboard__browser_cell_edit, {
                                                                   data_value)])))
       
     
+    
     } else {
-      col_name <- names(clicked_data_id)
+      clicked_colname <- gsub("@[A-Za-z]+$","",clicked_colname)
       clicked_indicator_id <- NULL
       clicked_sys_id <- NULL
 
       #Clicked on a data column (or a pivoted data column)
-      if (col_name %in% SERVER_DASHBOARD_SELECTED_INDICATORS()$indicator_name) {
-        clicked_indicator_id <- SERVER_DASHBOARD_SELECTED_INDICATORS()[indicator_name==col_name,indicator_id]
+      if (clicked_colname %in% SERVER_DASHBOARD_SELECTED_INDICATORS()$indicator_name) {
+        clicked_indicator_id <- SERVER_DASHBOARD_SELECTED_INDICATORS()[indicator_name==clicked_colname,indicator_id]
         clicked_sys_id <- SERVER_DASHBOARD_RENDER_DISPLAY(view="value")[clicked_cell$row,SYSID]
       
       #Clicked on a pivoted date/qdate col  
@@ -326,7 +336,7 @@ observeEvent(input$server_dashboard__browser_cell_edit, {
         
         if (length(clicked_sys_id) != 1) {
           return(showNotification(type="error",
-                                  ui=h3("Error: Cell cannot be edited because PIVOT by NAME '",col_name,"' is not unique, but shared by ",length(clicked_sys_id)," entities")))
+                                  ui=h3("Error: Cell cannot be edited because PIVOT by NAME '",clicked_colname,"' is not unique, but shared by ",length(clicked_sys_id)," entities")))
         }
       }
       
@@ -363,18 +373,22 @@ observeEvent(input$server_dashboard__browser_cell_edit, {
                                 ui=h3("Error: Cell cannot be edited because rsf_pfcbl_id cannot be uniquely found in the database")))
       }
       
+      if (ymd(clicked_reporting_asof_date) < rsf_pfcbl$created_in_reporting_asof_date) {
+        clicked_reporting_asof_date <- as.character(rsf_pfcbl$created_in_reporting_asof_date)
+      }
+      
       edited_rsf_pfcbl_id <- rsf_pfcbl$rsf_pfcbl_id
       
-      if (!is.na(SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE())) {
-        edited_reporting_asof_date <- ymd(SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE())
-      } else {
-        edited_reporting_asof_date <- ymd(rsf_pfcbl$created_in_reporting_asof_date)
-      }
+      # if (!is.na(SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE())) {
+      #   edited_reporting_asof_date <- ymd(SERVER_DASHBOARD_EDIT_REPORTING_TIMELINE())
+      # } else {
+      #   edited_reporting_asof_date <- ymd(rsf_pfcbl$created_in_reporting_asof_date)
+      # }
       
       SERVER_DASHBOARD_EDIT_NEW_DATA(rbindlist(list(SERVER_DASHBOARD_EDIT_NEW_DATA(),
                                                      data.table(rsf_pfcbl_id=edited_rsf_pfcbl_id,
                                                                 indicator_id=edited_indicator_id,
-                                                                reporting_asof_date=edited_reporting_asof_date,
+                                                                reporting_asof_date=clicked_reporting_asof_date,
                                                                 data_value=clicked_cell$value))))
     }
     

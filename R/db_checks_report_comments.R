@@ -13,17 +13,19 @@ db_checks_report_comments <- function(pool,
   notfound <- poolWithTransaction(pool,function(conn) {
     
     dbExecute(conn,"create temp table _temp_flags(evaluation_id int,
-                                                            status text,
-                                                            ifc_comments text,
-                                                            client_comments text)
+                                                  status text,
+                                                  ifc_comments text,
+                                                  client_comments text,
+                                                  row_id serial)
                               on commit drop")
     
     dbAppendTable(conn,
                   name="_temp_flags",
-                  value=current_flags[,.(evaluation_id,
-                                         status,
-                                         ifc_comments,
-                                         client_comments)])
+                  value=current_flags[order(evaluation_id), #order ensures row_number can be ordered
+                                      .(evaluation_id,
+                                        status,
+                                        ifc_comments,
+                                        client_comments)])
     
     dbExecute(conn,"
                 delete from _temp_flags tf
@@ -73,7 +75,7 @@ db_checks_report_comments <- function(pool,
                   and tf.client_comments is distinct from dca.check_reporting_comment")
     
     unlist(dbGetQuery(conn,"
-                select tf.evaluation_id
+                select row_id
                 from _temp_flags tf
                 where not exists(select true from p_rsf.rsf_data_checks rdc
                                  where rdc.evaluation_id = tf.evaluation_id)

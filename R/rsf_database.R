@@ -81,7 +81,7 @@ dremioConnect <- function() {
   if (any(grepl("Arrow Flight SQL ODBC Driver",DREMIO_DRIVERS$name,ignore.case = T))) {
     #if (is.list(credentials)) credentials <- credentials$Arrow
     DREMIO_DRIVERS <- grep("Arrow Flight SQL ODBC Driver",DREMIO_DRIVERS$name,ignore.case = T,value=T)
-    cat(paste0("Selected Driver: Arrow Flight SQL ODBC Driver"))
+    message(paste0("Selected Driver: Arrow Flight SQL ODBC Driver"))
     
   # } else if (any(grepl("Dremio",DREMIO_DRIVERS$name,ignore.case = T))) {
   #   if (is.list(credentials)) credentials <- credentials$Dremio
@@ -93,7 +93,7 @@ dremioConnect <- function() {
   
   ARL_pool <- dbStart(database="ARL")
   ARL_login <- dbGetQuery(ARL_pool,"select uid,access_token from public.dremio")
-  poolClose(ARL_pool)
+  pool::poolClose(ARL_pool)
   
 
   credentials$UID <- ARL_login$uid
@@ -132,7 +132,6 @@ dremioConnect <- function() {
 dremioQuery <- function(sql,
                         dremio=DBPOOL_DREMIO) {
   
-  #if (is.null(dremio) || !dbIsValid(dremio)) dremio <- 
   dbGetQuery(dremio,sql)
 }
 
